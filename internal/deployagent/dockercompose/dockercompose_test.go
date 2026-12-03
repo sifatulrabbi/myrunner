@@ -80,7 +80,7 @@ func TestDeployAgentAppliesDeploymentsWithDocker(t *testing.T) {
 	})
 	app := deployagent.App{
 		Name: project, Repo: "sifatulrabbi/hello", Environment: "production",
-		ComposeDir: appDir, Service: "web", EnvFile: filepath.Join(appDir, ".env"),
+		ComposeDir: appDir, Service: "web", EnvFile: filepath.Join(appDir, ".env"), DeployTimeout: 5 * time.Minute,
 		HealthCheck: deployagent.HealthCheck{URL: "http://127.0.0.1:" + port + "/healthz", Timeout: time.Minute, Interval: time.Second},
 	}
 	rt := dockercompose.New(filepath.Join(dir, "state"))

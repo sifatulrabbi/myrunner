@@ -118,6 +118,7 @@ func helloApp() deployagent.App {
 		Service:         "web",
 		EnvFile:         "/srv/hello/.env",
 		PollInterval:    30 * time.Second,
+		DeployTimeout:   time.Minute,
 		HealthCheck:     deployagent.HealthCheck{URL: "http://127.0.0.1:8080/healthz", Timeout: 10 * time.Second, Interval: time.Second},
 	}
 }
@@ -383,8 +384,9 @@ func TestReportsFailureWhenStoppedMidDeploy(t *testing.T) {
 
 	newAgent(gh, rt, helloApp()).Poll(ctx)
 
-	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Failure}) {
-		t.Fatalf("statuses %v", got)
+	got := gh.statuses[7]
+	if len(got) != 2 || got[1].State != deployagent.Failure || !strings.HasPrefix(got[1].Description, "Deploy agent stopped") {
+		t.Fatalf("statuses %+v", got)
 	}
 }
 
@@ -454,5 +456,23 @@ func TestAppliesOnlyDeploymentsFromAllowedCreatorsAndRefs(t *testing.T) {
 				t.Fatalf("statuses %v", got)
 			}
 		})
+	}
+}
+
+func TestReportsFailureWhenTheDeployTimesOut(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1, pull: func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	app := helloApp()
+	app.DeployTimeout = 10 * time.Millisecond
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+
+	newAgent(gh, rt, app).Poll(context.Background())
+
+	got := gh.statuses[7]
+	if len(got) != 2 || got[1].State != deployagent.Failure || !strings.HasPrefix(got[1].Description, "deploy timed out") {
+		t.Fatalf("statuses %+v", got)
 	}
 }

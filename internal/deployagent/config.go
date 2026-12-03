@@ -49,6 +49,7 @@ func LoadConfig(path string) (Config, error) {
 			app.Name = app.Repo[strings.LastIndex(app.Repo, "/")+1:]
 		}
 		app.PollInterval = orDefault(app.PollInterval, 30*time.Second)
+		app.DeployTimeout = orDefault(app.DeployTimeout, 10*time.Minute)
 		app.HealthCheck.Timeout = orDefault(app.HealthCheck.Timeout, 60*time.Second)
 		app.HealthCheck.Interval = orDefault(app.HealthCheck.Interval, 2*time.Second)
 	}

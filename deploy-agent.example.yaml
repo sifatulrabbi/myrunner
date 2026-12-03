@@ -55,6 +55,9 @@ apps:
     env_file: /Users/sifatul/apps/hello/.env
     # How often to ask GitHub for new Deployments. Optional, default 30s.
     poll_interval: 30s
+    # Report failure if pull, compose apply and health check together take
+    # longer than this. Optional, default 10m.
+    deploy_timeout: 10m
     health_check:
       # Polled after compose restarts the service; any 2xx response means healthy.
       url: http://127.0.0.1:8080/

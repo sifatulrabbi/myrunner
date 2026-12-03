@@ -30,7 +30,7 @@ func TestConfigDefaults(t *testing.T) {
 		t.Errorf("api_url %q", cfg.GitHub.APIURL)
 	}
 	app := cfg.Apps[0]
-	if app.PollInterval != 30*time.Second || app.HealthCheck.Timeout != 60*time.Second || app.HealthCheck.Interval != 2*time.Second {
+	if app.PollInterval != 30*time.Second || app.HealthCheck.Timeout != 60*time.Second || app.HealthCheck.Interval != 2*time.Second || app.DeployTimeout != 10*time.Minute {
 		t.Errorf("defaults %+v", app)
 	}
 	if app.Name != "hello" {

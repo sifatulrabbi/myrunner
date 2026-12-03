@@ -49,6 +49,7 @@ type App struct {
 	Service         string        `yaml:"service"`
 	EnvFile         string        `yaml:"env_file"`
 	PollInterval    time.Duration `yaml:"poll_interval"`
+	DeployTimeout   time.Duration `yaml:"deploy_timeout"`
 	HealthCheck     HealthCheck   `yaml:"health_check"`
 }
 
@@ -152,16 +153,31 @@ func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logg
 	}
 	log.Info("applying deployment")
 	a.report(ctx, app, d.ID, Status{State: InProgress, Description: "Deploy agent is applying " + d.Image}, log)
-	if err := a.runtime.Pull(ctx, d.Image); err != nil {
-		return failed(log, "pull failed", err)
-	}
-	if err := a.runtime.Apply(ctx, app, d.Image); err != nil {
-		return failed(log, "compose apply failed", err)
-	}
-	if err := a.waitHealthy(ctx, app.HealthCheck); err != nil {
-		return failed(log, "health check failed", err)
+	deployCtx, cancel := context.WithTimeout(ctx, app.DeployTimeout)
+	defer cancel()
+	if phrase, err := a.rollOut(deployCtx, app, d.Image); err != nil {
+		switch {
+		case ctx.Err() != nil:
+			phrase = "Deploy agent stopped"
+		case deployCtx.Err() != nil:
+			phrase = "deploy timed out"
+		}
+		return failed(log, phrase, err)
 	}
 	return Status{State: Success, Description: "Running " + d.Image}
+}
+
+func (a *Agent) rollOut(ctx context.Context, app App, image string) (string, error) {
+	if err := a.runtime.Pull(ctx, image); err != nil {
+		return "pull failed", err
+	}
+	if err := a.runtime.Apply(ctx, app, image); err != nil {
+		return "compose apply failed", err
+	}
+	if err := a.waitHealthy(ctx, app.HealthCheck); err != nil {
+		return "health check failed", err
+	}
+	return "", nil
 }
 
 func allowed(allowlist []string, value string) bool {
