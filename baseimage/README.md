@@ -19,6 +19,8 @@ The builder VM uses 2 CPUs and 2 GB while it runs, so delete it after building.
 - `socat`, which exposes the egress socket that **myrunner** mounts into the VM as `http://127.0.0.1:3128`.
 - `vm-init`, the VM's entrypoint: it starts the egress relay, starts dockerd when `MYRUNNER_DOCKER=enabled`, then creates `/run/myrunner/ready`.
 
-## Where the GitHub Actions runner goes
+## The GitHub Actions runner
 
-The runner is added in a later ticket, as its own `RUN` layer after the Docker layer in `Containerfile`, pinned to a version and checksum. The **Trusted trigger** gate goes in with it, registered as the runner's job-started hook.
+- The linux-arm64 runner (`RUNNER_VERSION`, `RUNNER_SHA256` in `Containerfile`) in `/opt/actions-runner`, plus its .NET dependencies, as its own layer after the Docker layer. The tarball is checked against the SHA-256 before it is unpacked. To update, bump both together from the [runner releases](https://github.com/actions/runner/releases).
+- `run-job` (`/usr/local/sbin/myrunner-run-job`), which **myrunner** runs with the just-in-time runner config as its only argument. It points `HTTPS_PROXY`/`HTTP_PROXY` at the egress relay, hands the config to the runner through `ACTIONS_RUNNER_INPUT_JITCONFIG`, and execs `run.sh`. The runner takes one job and exits.
+- The **Trusted trigger** gate hooks in at `/usr/local/libexec/myrunner/job-started`: when that file exists and is executable, `run-job` registers it as `ACTIONS_RUNNER_HOOK_JOB_STARTED`. Nothing ships there yet.

@@ -29,6 +29,26 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
+ARG RUNNER_VERSION=2.338.2
+ARG RUNNER_SHA256=670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libicu76 \
+    libkrb5-3 \
+    liblttng-ust1t64 \
+    libssl3t64 \
+    zlib1g \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL -o /tmp/actions-runner.tar.gz \
+    "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-arm64-${RUNNER_VERSION}.tar.gz" \
+ && echo "${RUNNER_SHA256}  /tmp/actions-runner.tar.gz" | sha256sum -c - \
+ && mkdir -p /opt/actions-runner \
+ && tar -xzf /tmp/actions-runner.tar.gz -C /opt/actions-runner \
+ && rm /tmp/actions-runner.tar.gz
+
 COPY vm-init /usr/local/sbin/myrunner-vm-init
+COPY run-job /usr/local/sbin/myrunner-run-job
 
 ENTRYPOINT ["/usr/local/sbin/myrunner-vm-init"]

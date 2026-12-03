@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+egress_proxy=http://127.0.0.1:3128
+no_proxy_hosts=localhost,127.0.0.1
+job_started_hook=/usr/local/libexec/myrunner/job-started
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+  echo "usage: myrunner-run-job <encoded just-in-time runner config>" >&2
+  exit 2
+fi
+
+export HTTPS_PROXY="$egress_proxy" HTTP_PROXY="$egress_proxy" NO_PROXY="$no_proxy_hosts"
+export https_proxy="$egress_proxy" http_proxy="$egress_proxy" no_proxy="$no_proxy_hosts"
+export RUNNER_ALLOW_RUNASROOT=1
+if [ -x "$job_started_hook" ]; then
+  export ACTIONS_RUNNER_HOOK_JOB_STARTED="$job_started_hook"
+fi
+
+ACTIONS_RUNNER_INPUT_JITCONFIG="$1" exec /opt/actions-runner/run.sh
