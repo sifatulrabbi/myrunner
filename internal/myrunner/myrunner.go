@@ -80,13 +80,14 @@ type Deps struct {
 }
 
 type Daemon struct {
-	cfg  Config
-	deps Deps
-	log  *slog.Logger
+	cfg    Config
+	deps   Deps
+	log    *slog.Logger
+	egress *egressSources
 }
 
 func New(cfg Config, deps Deps) *Daemon {
-	return &Daemon{cfg: cfg, deps: deps, log: deps.Logger}
+	return &Daemon{cfg: cfg, deps: deps, log: deps.Logger, egress: newEgressSources()}
 }
 
 func LongestRunnerName(scaleSet string) string {
@@ -270,6 +271,7 @@ func (p *pool) jobStarted(job Job) {
 		return
 	}
 	p.log.Info("job started", attrs...)
+	p.d.egressJobKnown(r)
 }
 
 func (p *pool) jobCompleted(job Job) {
@@ -310,11 +312,11 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	p.mu.Unlock()
 
 	vm, err := vms.Create(ctx, vmruntime.Spec{
-		Name:           r.name,
-		CPUs:           p.d.cfg.VM.CPUs,
-		MemoryMiB:      p.d.cfg.VM.MemoryMiB,
-		Docker:         p.cfg.Docker,
-		HostEgressAddr: p.d.cfg.Egress.Listen,
+		Name:       r.name,
+		CPUs:       p.d.cfg.VM.CPUs,
+		MemoryMiB:  p.d.cfg.VM.MemoryMiB,
+		Docker:     p.cfg.Docker,
+		DialEgress: p.dialEgress(r),
 	})
 	if err != nil {
 		log.Error("VM failed to start", "err", err)
@@ -342,6 +344,7 @@ func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log 
 	if !p.destroy(vm, begin, r, log) {
 		return
 	}
+	p.d.egressVMGone(r)
 	p.forget(r)
 	p.deregisterIfUnused(r, log)
 }

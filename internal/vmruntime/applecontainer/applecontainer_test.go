@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -98,7 +97,11 @@ func newRuntime(t *testing.T, logs *bytes.Buffer) *applecontainer.Runtime {
 }
 
 func spec(name, hostEgressAddr string) vmruntime.Spec {
-	return vmruntime.Spec{Name: name, CPUs: 1, MemoryMiB: 2048, HostEgressAddr: hostEgressAddr}
+	s := vmruntime.Spec{Name: name, CPUs: 1, MemoryMiB: 2048}
+	if hostEgressAddr != "" {
+		s.DialEgress = func() (net.Conn, error) { return net.Dial("tcp", hostEgressAddr) }
+	}
+	return s
 }
 
 func TestCreateMountsASocketThatReachesTheHostEgressAddress(t *testing.T) {
@@ -157,24 +160,6 @@ func TestEgressSocketStopsAcceptingAfterDestroy(t *testing.T) {
 	if conn, err := net.Dial("unix", socket); err == nil {
 		conn.Close()
 		t.Fatal("egress socket still accepts connections after Destroy")
-	}
-}
-
-func TestEgressRelayLogsWhichVMOwnsEachHostSidePort(t *testing.T) {
-	cli := newFakeCLI(t)
-	var logs bytes.Buffer
-	rt := newRuntime(t, &logs)
-	host := listenEcho(t)
-	if _, err := rt.Create(context.Background(), spec("job-1", host.addr)); err != nil {
-		t.Fatal(err)
-	}
-
-	roundTrip(t, cli.mountedEgressSocket("job-1"), "ping\n")
-
-	_, port, _ := net.SplitHostPort(host.lastRemoteAddr())
-	line := logs.String()
-	if !strings.Contains(line, "vm=job-1") || !strings.Contains(line, ":"+port) {
-		t.Fatalf("relay log %q does not tie VM job-1 to host-side port %s", line, port)
 	}
 }
 
@@ -364,15 +349,6 @@ func TestHostFreeBytesFailsWhenTheRuntimeReportsNoDataDirectory(t *testing.T) {
 
 type echoServer struct {
 	addr string
-
-	mu         sync.Mutex
-	remoteAddr string
-}
-
-func (e *echoServer) lastRemoteAddr() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.remoteAddr
 }
 
 func listenEcho(t *testing.T) *echoServer {
@@ -389,9 +365,6 @@ func listenEcho(t *testing.T) *echoServer {
 			if err != nil {
 				return
 			}
-			server.mu.Lock()
-			server.remoteAddr = conn.RemoteAddr().String()
-			server.mu.Unlock()
 			go func() {
 				defer conn.Close()
 				line, _ := bufio.NewReader(conn).ReadString('\n')

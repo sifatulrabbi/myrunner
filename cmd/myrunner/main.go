@@ -56,12 +56,20 @@ func run(configPath string) error {
 		return fmt.Errorf("hostname: %w", err)
 	}
 
+	daemon := myrunner.New(cfg, myrunner.Deps{
+		GitHub: githubscaleset.New(githubapp.App{ID: cfg.GitHub.AppID, PrivateKey: key}, owner, version, time.Now, log),
+		VMs:    vms,
+		Clock:  myrunner.SystemClock{},
+		Logger: log,
+	})
+
 	proxy, err := egressproxy.Start(ctx, egressproxy.Config{
 		Smokescreen: cfg.Egress.Smokescreen,
 		Listen:      cfg.Egress.Listen,
 		Dir:         cfg.EgressDir(),
 		Allowlist:   cfg.Egress.Allowlist,
 		Logs:        os.Stderr,
+		Refused:     daemon.EgressRefused,
 	})
 	if err != nil {
 		return fmt.Errorf("egress proxy: %w", err)
@@ -79,12 +87,6 @@ func run(configPath string) error {
 		}
 	}()
 
-	daemon := myrunner.New(cfg, myrunner.Deps{
-		GitHub: githubscaleset.New(githubapp.App{ID: cfg.GitHub.AppID, PrivateKey: key}, owner, version, time.Now, log),
-		VMs:    vms,
-		Clock:  myrunner.SystemClock{},
-		Logger: log,
-	})
 	log.Info("myrunner started", "config", configPath, "scale_sets", len(cfg.ScaleSets))
 	return daemon.Run(ctx)
 }

@@ -159,11 +159,11 @@ func createVM(t *testing.T, rt vmruntime.Runtime, docker bool, hostEgressAddr st
 	ctx, cancel := context.WithTimeout(context.Background(), createTimeout)
 	defer cancel()
 	spec := vmruntime.Spec{
-		Name:           "myrunner-contract-" + randomSuffix(t),
-		CPUs:           jobCPUs,
-		MemoryMiB:      jobMemoryMiB,
-		Docker:         docker,
-		HostEgressAddr: hostEgressAddr,
+		Name:       "myrunner-contract-" + randomSuffix(t),
+		CPUs:       jobCPUs,
+		MemoryMiB:  jobMemoryMiB,
+		Docker:     docker,
+		DialEgress: func() (net.Conn, error) { return net.Dial("tcp", hostEgressAddr) },
 	}
 	start := time.Now()
 	vm, err := rt.Create(ctx, spec)
