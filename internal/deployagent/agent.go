@@ -3,6 +3,7 @@ package deployagent
 import (
 	"context"
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"time"
@@ -54,7 +55,7 @@ type App struct {
 }
 
 type Deployments interface {
-	ListDeployments(ctx context.Context, repo, environment string) ([]Deployment, error)
+	ListDeployments(ctx context.Context, repo, environment string) iter.Seq2[Deployment, error]
 	LatestState(ctx context.Context, repo string, deploymentID int64) (State, error)
 	CreateStatus(ctx context.Context, repo string, deploymentID int64, status Status) error
 }
@@ -115,12 +116,11 @@ func (a *Agent) Poll(ctx context.Context) {
 
 func (a *Agent) poll(ctx context.Context, app App) {
 	log := a.log.With("app", app.Name, "repo", app.Repo, "environment", app.Environment)
-	list, err := a.deployments.ListDeployments(ctx, app.Repo, app.Environment)
+	newest, ok, err := first(a.deployments.ListDeployments(ctx, app.Repo, app.Environment))
 	if err != nil {
 		log.Error("list deployments", "err", err)
 		return
 	}
-	newest, ok := newestOf(list)
 	if !ok || a.handled[app.Name] == newest.ID {
 		return
 	}
@@ -222,15 +222,11 @@ func (a *Agent) report(ctx context.Context, app App, id int64, status Status, lo
 	log.Info("reported deployment status", "state", status.State, "description", status.Description)
 }
 
-func newestOf(list []Deployment) (Deployment, bool) {
-	var newest Deployment
-	found := false
-	for _, d := range list {
-		if !found || d.ID > newest.ID {
-			newest, found = d, true
-		}
+func first(list iter.Seq2[Deployment, error]) (Deployment, bool, error) {
+	for d, err := range list {
+		return d, err == nil, err
 	}
-	return newest, found
+	return Deployment{}, false, nil
 }
 
 func finished(s State) bool {

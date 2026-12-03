@@ -3,6 +3,7 @@ package deployagent_test
 import (
 	"context"
 	"errors"
+	"iter"
 	"slices"
 	"strings"
 	"testing"
@@ -24,14 +25,14 @@ func (f *fakeGitHub) create(repo string, d deployagent.Deployment) {
 	f.deployments[repo] = append(f.deployments[repo], d)
 }
 
-func (f *fakeGitHub) ListDeployments(_ context.Context, repo, environment string) ([]deployagent.Deployment, error) {
-	var out []deployagent.Deployment
-	for _, d := range f.deployments[repo] {
-		if d.Environment == environment {
-			out = append(out, d)
+func (f *fakeGitHub) ListDeployments(_ context.Context, repo, environment string) iter.Seq2[deployagent.Deployment, error] {
+	return func(yield func(deployagent.Deployment, error) bool) {
+		for _, d := range slices.Backward(f.deployments[repo]) {
+			if d.Environment == environment && !yield(d, nil) {
+				return
+			}
 		}
 	}
-	return out, nil
 }
 
 func (f *fakeGitHub) LatestState(_ context.Context, _ string, id int64) (deployagent.State, error) {
@@ -371,7 +372,7 @@ type countingGitHub struct {
 	onList func(repo string)
 }
 
-func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
+func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) iter.Seq2[deployagent.Deployment, error] {
 	c.onList(repo)
 	return c.fakeGitHub.ListDeployments(ctx, repo, environment)
 }
