@@ -31,6 +31,7 @@ type harness struct {
 	runtime *fakeRuntime
 	clock   *fakeClock
 	logs    *syncBuffer
+	daemon  *myrunner.Daemon
 	cancel  context.CancelFunc
 	done    chan struct{}
 	runErr  error
@@ -71,14 +72,14 @@ func start(t *testing.T, cfg myrunner.Config, arrange ...func(*harness)) *harnes
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
-	d := myrunner.New(cfg, myrunner.Deps{
+	h.daemon = myrunner.New(cfg, myrunner.Deps{
 		GitHub: h.github,
 		VMs:    h.runtime,
 		Clock:  h.clock,
 		Logger: slog.New(slog.NewJSONHandler(h.logs, nil)),
 	})
 	go func() {
-		h.runErr = d.Run(ctx)
+		h.runErr = h.daemon.Run(ctx)
 		close(h.done)
 	}()
 	t.Cleanup(func() {
@@ -185,9 +186,8 @@ func TestAssignedJobRunsInAFreshVMThatReceivesOnlyTheJITConfigOnStdin(t *testing
 		t.Errorf("runner name %q is not as long as %q, the name checked against the VM runtime at startup", runner, longest)
 	}
 	spec := h.runtime.spec(runner)
-	wantSpec := vmruntime.Spec{Name: runner, CPUs: 1, MemoryMiB: 2048, Docker: false, HostEgressAddr: "127.0.0.1:4750"}
-	if spec != wantSpec {
-		t.Errorf("VM spec %+v, want %+v", spec, wantSpec)
+	if spec.Name != runner || spec.CPUs != 1 || spec.MemoryMiB != 2048 || spec.Docker || spec.DialEgress == nil {
+		t.Errorf("VM spec %+v, want %s with 1 CPU, 2048 MiB, no Docker and a way to the egress proxy", spec, runner)
 	}
 	if argv := h.runtime.argv(runner); !slices.Equal(argv, []string{"/usr/local/sbin/myrunner-run-job"}) {
 		t.Errorf("VM ran %q, want run-job with no arguments so the JIT config stays out of host process listings", argv)

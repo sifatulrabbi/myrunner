@@ -17,6 +17,7 @@ The builder VM uses 2 CPUs and 2 GB while it runs, so delete it after building.
 - `ca-certificates`, `curl`, `git`, `jq`, `procps`.
 - The Docker engine (`docker.io`, `docker-cli`, `iptables`), installed but started only when the **Scale set** enables Docker.
 - `socat`, which exposes the egress socket that **myrunner** mounts into the VM as `http://127.0.0.1:3128`.
+- System-wide proxy settings pointing at that relay, so ordinary tools reach the **Egress allowlist** without per-workflow setup: `http_proxy`, `https_proxy`, `no_proxy` (and their uppercase forms) in the image environment, which every process in the VM inherits, including the runner and its job steps, and in `/etc/environment` for login sessions; an apt proxy in `/etc/apt/apt.conf.d/80myrunner-egress-proxy`; and `http.proxy` in the system git config. dockerd inherits the environment too.
 - `vm-init`, the VM's entrypoint: it starts the egress relay, starts dockerd when `MYRUNNER_DOCKER=enabled`, then creates `/run/myrunner/ready`.
 
 ## The GitHub Actions runner

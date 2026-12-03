@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,8 +111,8 @@ func (r *Runtime) Create(ctx context.Context, spec vmruntime.Spec) (vmruntime.VM
 	if spec.Docker {
 		args = append(args, "--cap-add", "ALL")
 	}
-	if spec.HostEgressAddr != "" {
-		if err := r.startRelay(spec.Name, socket, spec.HostEgressAddr); err != nil {
+	if spec.DialEgress != nil {
+		if err := r.startRelay(spec.Name, socket, spec.DialEgress); err != nil {
 			return vmruntime.VM{}, err
 		}
 		args = append(args, "--volume", socket+":"+egressSocketInVM)
@@ -299,11 +300,11 @@ func (r *Runtime) hasRelay(name string) bool {
 	return ok
 }
 
-func (r *Runtime) startRelay(name, socket, hostAddr string) error {
+func (r *Runtime) startRelay(name, socket string, dial func() (net.Conn, error)) error {
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 		return err
 	}
-	relay, err := startEgressRelay(socket, hostAddr, r.logger.With("vm", name))
+	relay, err := startEgressRelay(socket, dial, r.logger.With("vm", name))
 	if err != nil {
 		return err
 	}

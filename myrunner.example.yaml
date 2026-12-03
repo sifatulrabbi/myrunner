@@ -57,18 +57,42 @@ egress:
   # Absolute path to Stripe's smokescreen, installed with:
   #   go install github.com/stripe/smokescreen/v2@ba23929ad7c964bc5d198494e43431068991319d
   smokescreen: /Users/sifatul/go/bin/smokescreen
-  # Host names a Job may reach. "*.example.com" allows every subdomain of
-  # example.com but not example.com itself. Addresses that resolve to private,
-  # loopback or link-local ranges are refused even when listed.
-  # The runner itself needs these: github.com and the Actions service hosts
-  # under actions.githubusercontent.com (broker, pipelines, results-receiver,
-  # run, token), plus Azure blob storage, where it uploads Job logs and results
-  # (productionresultssa<N>.blob.core.windows.net).
+  # Host names a Job may reach, and the only part of the egress setup that is
+  # configured: myrunner generates smokescreen's ACL from this list on every
+  # start. "*.example.com" allows every subdomain of example.com but not
+  # example.com itself. Addresses that resolve to private, loopback, link-local,
+  # CGNAT or other non-public ranges (IPv4 and IPv6) are refused even when
+  # listed. Inside the VM, the environment, apt, git and dockerd already use the
+  # proxy. A refused connection is logged as "egress refused" with its Job.
   allowlist:
+    # The runner, actions/checkout and git, downloading actions
+    # (codeload), runner updates and release downloads.
     - github.com
     - api.github.com
+    - codeload.github.com
     - "*.actions.githubusercontent.com"
+    - objects.githubusercontent.com
+    - objects-origin.githubusercontent.com
+    - github-releases.githubusercontent.com
+    - github-registry-files.githubusercontent.com
+    - release-assets.githubusercontent.com
+    # Job logs, summaries, artifacts and caches. This reaches every Azure
+    # storage account, not only GitHub's; see docs/adr/0003.
     - "*.blob.core.windows.net"
+    # GitHub Container Registry.
+    - ghcr.io
+    - pkg-containers.githubusercontent.com
+    # Debian packages. The base image pins apt to snapshot.debian.org.
+    - deb.debian.org
+    - security.debian.org
+    - snapshot.debian.org
+    # Go modules through the Go module proxy and checksum database.
+    - proxy.golang.org
+    - sum.golang.org
+    # Docker Hub.
+    - registry-1.docker.io
+    - auth.docker.io
+    - production.cloudflare.docker.com
 
 # Absolute path where myrunner keeps its own files (generated proxy config and ACL, each
 # VM's egress socket). Keep it short: each VM's socket path must fit macOS's

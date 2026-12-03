@@ -3,6 +3,7 @@ package vmruntime
 import (
 	"context"
 	"io"
+	"net"
 )
 
 const LeftoverLabel = "myrunner"
@@ -10,11 +11,11 @@ const LeftoverLabel = "myrunner"
 const EgressProxyInVM = "http://127.0.0.1:3128"
 
 type Spec struct {
-	Name           string
-	CPUs           int
-	MemoryMiB      int
-	Docker         bool
-	HostEgressAddr string
+	Name       string
+	CPUs       int
+	MemoryMiB  int
+	Docker     bool
+	DialEgress func() (net.Conn, error)
 }
 
 type VM struct {
