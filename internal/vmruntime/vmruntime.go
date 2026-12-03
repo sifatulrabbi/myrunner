@@ -1,6 +1,9 @@
 package vmruntime
 
-import "context"
+import (
+	"context"
+	"io"
+)
 
 const LeftoverLabel = "myrunner"
 
@@ -25,7 +28,7 @@ type Result struct {
 
 type Runtime interface {
 	Create(ctx context.Context, spec Spec) (VM, error)
-	Run(ctx context.Context, vm VM, argv ...string) (Result, error)
+	Run(ctx context.Context, vm VM, stdin io.Reader, argv ...string) (Result, error)
 	Destroy(ctx context.Context, vm VM) error
 	Leftovers(ctx context.Context) ([]VM, error)
 	Prune(ctx context.Context) error

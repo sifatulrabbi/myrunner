@@ -1,4 +1,4 @@
-package githubapp_test
+package githubdeployments_test
 
 import (
 	"context"
@@ -6,10 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"iter"
@@ -21,7 +19,8 @@ import (
 	"time"
 
 	"github.com/sifatulrabbi/myrunner/internal/deployagent"
-	"github.com/sifatulrabbi/myrunner/internal/deployagent/githubapp"
+	"github.com/sifatulrabbi/myrunner/internal/deployagent/githubdeployments"
+	"github.com/sifatulrabbi/myrunner/internal/githubapp"
 )
 
 var testKey = func() *rsa.PrivateKey {
@@ -144,24 +143,8 @@ func decodeSegment(t *testing.T, seg string, v any) {
 	}
 }
 
-func newClient(api *fakeGitHubAPI, c *clock) *githubapp.Client {
-	return githubapp.New(api.URL, githubapp.App{ID: "123", InstallationID: 456, PrivateKey: testKey}, api.Client(), c.Now)
-}
-
-func TestAppJWTIsSignedAndShortLived(t *testing.T) {
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	jwt, err := githubapp.App{ID: "123", PrivateKey: testKey}.JWT(now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claims := verifyJWT(t, jwt)
-	iat, exp := int64(claims["iat"].(float64)), int64(claims["exp"].(float64))
-	if iat > now.Unix() || iat < now.Add(-time.Minute).Unix() {
-		t.Errorf("iat %v should be backdated up to a minute for clock drift", time.Unix(iat, 0))
-	}
-	if exp <= now.Unix() || exp > now.Add(10*time.Minute).Unix() {
-		t.Errorf("exp %v must be within GitHub's 10 minute maximum", time.Unix(exp, 0))
-	}
+func newClient(api *fakeGitHubAPI, c *clock) *githubdeployments.Client {
+	return githubdeployments.New(api.URL, githubapp.App{ID: "123", PrivateKey: testKey}, 456, api.Client(), c.Now)
 }
 
 func TestInstallationTokenIsReusedUntilNearExpiryThenRefreshed(t *testing.T) {
@@ -273,37 +256,4 @@ func TestAPIErrorsCarryGitHubsMessage(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("err %v", err)
 	}
-}
-
-func TestParsePrivateKeyFromKeychainValue(t *testing.T) {
-	for name, block := range map[string]*pem.Block{
-		"PKCS#1 as GitHub issues it": {Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey)},
-		"PKCS#8":                     {Type: "PRIVATE KEY", Bytes: must(x509.MarshalPKCS8PrivateKey(testKey))},
-	} {
-		t.Run(name, func(t *testing.T) {
-			value := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(block)) + "\n"
-
-			key, err := githubapp.ParsePrivateKey([]byte(value))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !key.Equal(testKey) {
-				t.Fatal("parsed a different key")
-			}
-		})
-	}
-}
-
-func TestParsePrivateKeyRejectsARawPEM(t *testing.T) {
-	_, err := githubapp.ParsePrivateKey(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey)}))
-	if err == nil || !strings.Contains(err.Error(), "base64") {
-		t.Fatalf("err %v", err)
-	}
-}
-
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
 }

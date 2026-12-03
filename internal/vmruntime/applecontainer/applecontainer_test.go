@@ -64,6 +64,15 @@ func (f fakeCLI) mountedEgressSocket(name string) string {
 	return hostPath
 }
 
+func (f fakeCLI) stdinOf(name string) string {
+	f.t.Helper()
+	in, err := os.ReadFile(filepath.Join(f.state, "stdin-"+name))
+	if err != nil {
+		f.t.Fatalf("nothing was run with stdin in %s: %v", name, err)
+	}
+	return string(in)
+}
+
 func (f fakeCLI) calls() []string {
 	f.t.Helper()
 	calls, _ := os.ReadFile(filepath.Join(f.state, "calls"))
@@ -105,6 +114,28 @@ func TestCreateMountsASocketThatReachesTheHostEgressAddress(t *testing.T) {
 	for range 2 {
 		if got := roundTrip(t, socket, "ping\n"); got != "ping\n" {
 			t.Fatalf("got %q through the egress socket, want %q", got, "ping\n")
+		}
+	}
+}
+
+func TestRunPassesStdinToTheCommandWithoutPuttingItOnTheCommandLine(t *testing.T) {
+	cli := newFakeCLI(t)
+	rt := newRuntime(t, nil)
+	vm, err := rt.Create(context.Background(), spec("job-1", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rt.Run(context.Background(), vm, strings.NewReader("secret-jit-config"), "/usr/local/sbin/myrunner-run-job"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := cli.stdinOf("job-1"); got != "secret-jit-config" {
+		t.Errorf("command got stdin %q", got)
+	}
+	for _, call := range cli.calls() {
+		if strings.Contains(call, "secret-jit-config") {
+			t.Errorf("the secret is on a command line: %q", call)
 		}
 	}
 }
@@ -162,6 +193,21 @@ func TestCreateRejectsANameThatIsAlreadyInUseWithoutBreakingItsEgress(t *testing
 
 	if got := roundTrip(t, socket, "ping\n"); got != "ping\n" {
 		t.Fatalf("live VM's egress broke after a duplicate Create: got %q", got)
+	}
+}
+
+func TestCheckVMNameTellsAtStartupWhetherAVMNameFitsTheStateDir(t *testing.T) {
+	newFakeCLI(t)
+	rt := newRuntime(t, nil)
+
+	if err := rt.CheckVMName("myrunner-canary-ffffffff"); err != nil {
+		t.Errorf("rejected a name that fits: %v", err)
+	}
+	if err := rt.CheckVMName(strings.Repeat("x", 100)); err == nil || !strings.Contains(err.Error(), "unix socket limit") {
+		t.Errorf("CheckVMName = %v, want the socket path limit named", err)
+	}
+	if err := rt.CheckVMName("../escape"); err == nil {
+		t.Error("accepted an unsafe name")
 	}
 }
 

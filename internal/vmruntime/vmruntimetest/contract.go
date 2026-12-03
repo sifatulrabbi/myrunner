@@ -72,6 +72,14 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		}
 	})
 
+	t.Run("stdin reaches the command", func(t *testing.T) {
+		vm := createVM(t, rt, false, egress.addr)
+		res, err := rt.Run(context.Background(), vm, strings.NewReader("just-in-time-config"), "sh", "-c", "IFS= read -r line; printf '%s' \"$line\"")
+		if err != nil || res.ExitCode != 0 || res.Output != "just-in-time-config" {
+			t.Errorf("read from stdin gave %q, exit %d, err %v", res.Output, res.ExitCode, err)
+		}
+	})
+
 	t.Run("Docker is absent when disabled", func(t *testing.T) {
 		vm := createVM(t, rt, false, egress.addr)
 		if res := run(t, rt, vm, "docker", "info"); res.ExitCode == 0 {
@@ -177,7 +185,7 @@ func createVM(t *testing.T, rt vmruntime.Runtime, docker bool, hostEgressAddr st
 
 func run(t *testing.T, rt vmruntime.Runtime, vm vmruntime.VM, argv ...string) vmruntime.Result {
 	t.Helper()
-	res, err := rt.Run(context.Background(), vm, argv...)
+	res, err := rt.Run(context.Background(), vm, nil, argv...)
 	if err != nil {
 		t.Fatalf("run %v: %v", argv, err)
 	}

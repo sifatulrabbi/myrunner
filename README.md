@@ -4,6 +4,15 @@ Runs GitHub Actions jobs on my own Mac, one at a time, each in a throwaway VM, a
 
 Start with [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr).
 
+## Runner host
+
+1. Build the base image ([baseimage/README.md](baseimage/README.md)).
+2. Install smokescreen: `go install github.com/stripe/smokescreen/v2@ba23929ad7c964bc5d198494e43431068991319d`.
+3. Store the runner GitHub App's private key in the Keychain: generic password, service `myrunner-github-app`, account = App ID, value = the PEM base64-encoded on one line.
+4. Copy [myrunner.example.yaml](myrunner.example.yaml), adjust it, and run `go run ./cmd/myrunner -config myrunner.yaml`. On start it starts the egress proxy on loopback, registers each **Scale set** (or reuses it, resetting its labels and runner settings if they drifted), retrying with a backoff while GitHub is unreachable, and runs each assigned Job in a fresh VM that is destroyed afterwards. The VM gets the just-in-time runner config on stdin and nothing else from the host. A VM that fails to be destroyed is retried with a backoff and keeps its slot until it is gone. Stop it with Ctrl-C; running VMs are destroyed on the way out.
+
+The canary is [sifatulrabbi/myrunner-canary](https://github.com/sifatulrabbi/myrunner-canary): `gh workflow run canary.yml -R sifatulrabbi/myrunner-canary` runs one Job on the `myrunner-canary` Scale set.
+
 ## Deploy agent
 
 The **Deploy agent** (`cmd/deploy-agent`) runs on a **Deploy target**. It polls GitHub Deployments outbound for the repos and environments in its config, pulls the image each new **Deployment** names, restarts the app with the compose file and env file that live on the **Deploy target**, checks its health, and reports `in_progress`, then `success` or `failure` as Deployment statuses. See [ADR 0001](docs/adr/0001-deploy-targets-pull-deployments.md).
