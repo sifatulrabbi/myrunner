@@ -41,6 +41,9 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		if limit := 1.25 * burnSeconds * jobCPUs; cpuSeconds > limit {
 			t.Errorf("4 busy workers used %.2fs of CPU in %ds, want at most %.2fs", cpuSeconds, burnSeconds, limit)
 		}
+		if floor := 0.8 * burnSeconds * jobCPUs; cpuSeconds < floor {
+			t.Errorf("4 busy workers used only %.2fs of CPU in %ds, want at least %.2fs, so the burn measured nothing", cpuSeconds, burnSeconds, floor)
+		}
 
 		fits := mustRun(t, rt, vm, "bash", "-c", "head -c 1G /dev/zero | tail | wc -c")
 		if strings.TrimSpace(fits) != strconv.Itoa(1<<30) {
@@ -88,6 +91,17 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 				t.Fatalf("host egress endpoint answered %q, want %q", got, egress.marker)
 			}
 
+			devices := mustRun(t, rt, vm, "bash", "-c", "for nic in /sys/class/net/*; do [ -e $nic/device ] && basename $nic; done; true")
+			if got := strings.Fields(devices); len(got) != 0 {
+				t.Errorf("VM has network devices %v, want none", got)
+			}
+			if !docker {
+				interfaces := mustRun(t, rt, vm, "ls", "/sys/class/net")
+				if got := strings.Fields(interfaces); !slices.Equal(got, []string{"lo"}) {
+					t.Errorf("VM network interfaces are %v, want only lo", got)
+				}
+			}
+
 			for _, target := range unreachableTargets(t) {
 				res := run(t, rt, vm, "curl", "-sSk", "-o", "/dev/null", "--max-time", "5", "--noproxy", "*", target)
 				if res.ExitCode == 0 {
@@ -97,20 +111,20 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		})
 	}
 
-	t.Run("destroy and prune return disk usage to baseline", func(t *testing.T) {
+	t.Run("destroy and prune give the host its free space back", func(t *testing.T) {
 		ctx := context.Background()
 		if err := rt.Prune(ctx); err != nil {
 			t.Fatal(err)
 		}
-		baseline := diskUsage(t, rt)
+		baseline := hostFree(t, rt)
 
 		vm := createVM(t, rt, false, egress.addr)
-		t.Logf("disk used by an idle VM: %s", mib(diskUsage(t, rt)-baseline))
+		t.Logf("host free space used by an idle VM: %s", mib(baseline-hostFree(t, rt)))
 		mustRun(t, rt, vm, "bash", "-c", fmt.Sprintf("head -c %d /dev/urandom > /root/job-output && sync", jobWriteBytes))
-		during := diskUsage(t, rt)
-		t.Logf("disk used by a VM after the Job wrote %s: %s", mib(jobWriteBytes), mib(during-baseline))
-		if during-baseline < jobWriteBytes/2 {
-			t.Fatalf("writing %s inside the VM grew runtime disk usage by only %s; the measurement cannot see VM disk", mib(jobWriteBytes), mib(during-baseline))
+		used := baseline - hostFree(t, rt)
+		t.Logf("host free space used by a VM after the Job wrote %s: %s", mib(jobWriteBytes), mib(used))
+		if used < jobWriteBytes/2 {
+			t.Fatalf("writing %s inside the VM used only %s of host free space; the measurement cannot see VM disk", mib(jobWriteBytes), mib(used))
 		}
 		if !slices.Contains(leftovers(t, rt), vm) {
 			t.Errorf("%s missing from leftovers while it exists", vm.Name)
@@ -126,8 +140,8 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		if slices.Contains(leftovers(t, rt), vm) {
 			t.Errorf("%s still listed as a leftover after destroy", vm.Name)
 		}
-		if after := diskUsage(t, rt); after > baseline+reclaimSlackBytes {
-			t.Errorf("disk usage after destroy and prune is %s over baseline", mib(after-baseline))
+		if after := hostFree(t, rt); after < baseline-reclaimSlackBytes {
+			t.Errorf("host free space after destroy and prune is %s below baseline", mib(baseline-after))
 		}
 	})
 }
@@ -229,13 +243,13 @@ func hostIPv4s(t *testing.T) []string {
 	return ips
 }
 
-func diskUsage(t *testing.T, rt vmruntime.Runtime) int64 {
+func hostFree(t *testing.T, rt vmruntime.Runtime) int64 {
 	t.Helper()
-	used, err := rt.DiskUsageBytes(context.Background())
+	free, err := rt.HostFreeBytes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return used
+	return free
 }
 
 func leftovers(t *testing.T, rt vmruntime.Runtime) []vmruntime.VM {

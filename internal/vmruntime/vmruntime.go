@@ -29,5 +29,5 @@ type Runtime interface {
 	Destroy(ctx context.Context, vm VM) error
 	Leftovers(ctx context.Context) ([]VM, error)
 	Prune(ctx context.Context) error
-	DiskUsageBytes(ctx context.Context) (int64, error)
+	HostFreeBytes(ctx context.Context) (int64, error)
 }
