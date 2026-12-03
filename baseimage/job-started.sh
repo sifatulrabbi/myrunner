@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/local/libexec/myrunner/trigger-gate
+exec /usr/local/libexec/myrunner/trigger-gate -stop-runner-on-refusal

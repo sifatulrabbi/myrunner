@@ -37,17 +37,20 @@ func (b binaries) runUnderWorker(t *testing.T, eventName, payload string, gateAr
 	return err == nil, string(raw)
 }
 
+const stopRunner = "-stop-runner-on-refusal"
+
 func TestRefusedJobCannotRunAnyLaterStep(t *testing.T) {
 	bins := build(t)
 	for name, tc := range map[string]struct {
 		event, payload string
 		args           []string
 	}{
-		"push to a branch":     {"push", `{"ref": "refs/heads/gate-demo"}`, nil},
-		"pull_request_target":  {"pull_request_target", `{}`, nil},
-		"unreadable payload":   {"push", `not json`, nil},
-		"unknown flag":         {"workflow_dispatch", `{"ref": "refs/heads/main"}`, []string{"-allow-everything"}},
-		"public repo, private": {"workflow_dispatch", `{"ref": "refs/heads/main", "repository": {"private": false}}`, []string{"-private-repos-only"}},
+		"push to a branch":                {"push", `{"ref": "refs/heads/gate-demo"}`, []string{stopRunner}},
+		"pull_request_target":             {"pull_request_target", `{}`, []string{stopRunner}},
+		"unreadable payload":              {"push", `not json`, []string{stopRunner}},
+		"unknown flag after the stop":     {"workflow_dispatch", `{"ref": "refs/heads/main"}`, []string{stopRunner, "-allow-everything"}},
+		"unknown flag before the stop":    {"workflow_dispatch", `{"ref": "refs/heads/main"}`, []string{"-allow-everything", stopRunner}},
+		"public repo, private repos only": {"workflow_dispatch", `{"ref": "refs/heads/main", "repository": {"private": false}}`, []string{stopRunner, "-private-repos-only"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			continued, out := bins.runUnderWorker(t, tc.event, tc.payload, tc.args...)
@@ -62,16 +65,31 @@ func TestRefusedJobCannotRunAnyLaterStep(t *testing.T) {
 }
 
 func TestTrustedJobContinues(t *testing.T) {
-	continued, out := build(t).runUnderWorker(t, "workflow_dispatch", `{"ref": "refs/heads/main"}`)
+	continued, out := build(t).runUnderWorker(t, "workflow_dispatch", `{"ref": "refs/heads/main"}`, stopRunner)
 	if !continued {
 		t.Errorf("the next step did not run; output %q", out)
 	}
 }
 
-func TestRefusalOutsideARunnerJustFails(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Skip("inside GitHub Actions this test is itself under a Runner.Worker, which the refusing gate would kill")
+func TestRefusalWithoutTheStopFlagNeverSignalsTheRunner(t *testing.T) {
+	bins := build(t)
+	for name, args := range map[string][]string{
+		"no flags":     nil,
+		"unknown flag": {"-allow-everything"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			continued, out := bins.runUnderWorker(t, "pull_request_target", `{}`, args...)
+			if !continued {
+				t.Errorf("the gate stopped its Runner.Worker ancestor without %s; output %q", stopRunner, out)
+			}
+			if !strings.Contains(out, "::error title=Trusted trigger gate::refused") {
+				t.Errorf("output %q does not name the refusal", out)
+			}
+		})
 	}
+}
+
+func TestRefusalOutsideARunnerJustFails(t *testing.T) {
 	cmd := exec.Command(build(t).gate)
 	cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=pull_request_target", "GITHUB_EVENT_PATH=/dev/null")
 	out, err := cmd.CombinedOutput()

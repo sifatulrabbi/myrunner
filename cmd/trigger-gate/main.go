@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,10 +17,15 @@ import (
 )
 
 const (
+	stopRunnerFlag = "stop-runner-on-refusal"
 	runnerWorker   = "Runner.Worker"
 	refusalFile    = "/run/myrunner/trigger-refused"
 	logStreamDelay = time.Second
 )
+
+var stopRunnerOnRefusal = slices.ContainsFunc(os.Args[1:], func(arg string) bool {
+	return arg == "-"+stopRunnerFlag || arg == "--"+stopRunnerFlag
+})
 
 func main() {
 	defer func() {
@@ -29,6 +35,7 @@ func main() {
 	}()
 	flags := flag.NewFlagSet("trigger-gate", flag.ContinueOnError)
 	privateReposOnly := flags.Bool("private-repos-only", false, "also refuse every Job from a public repository")
+	flags.Bool(stopRunnerFlag, false, "on a refusal, also SIGKILL the Runner.Worker ancestor so no later step runs (the job-started hook wrappers pass it)")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		refuse(fmt.Errorf("refused: %w", err))
 	}
@@ -46,6 +53,9 @@ func main() {
 // The runner runs the job-started hook as a step that only fails itself; later always() steps and action pre: scripts still run: https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/JobExtension.cs#L303-L312
 func refuse(err error) {
 	fmt.Printf("::error title=Trusted trigger gate::%s\n", workflowCommandEscaper.Replace(err.Error()))
+	if !stopRunnerOnRefusal {
+		os.Exit(1)
+	}
 	os.WriteFile(refusalFile, []byte(err.Error()+"\n"), 0o644)
 	worker, found, lookupErr := runnerWorkerAncestor()
 	switch {
