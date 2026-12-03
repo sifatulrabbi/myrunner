@@ -12,8 +12,10 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +44,7 @@ type fakeGitHubAPI struct {
 	clock        *clock
 	statuses     []map[string]any
 	lastQuery    string
+	pagesServed  []string
 }
 
 func newFakeGitHubAPI(t *testing.T, c *clock) *fakeGitHubAPI {
@@ -66,6 +69,18 @@ func newFakeGitHubAPI(t *testing.T, c *clock) *fakeGitHubAPI {
 			{"id": 7, "environment": "production", "payload": {"image": "sifatulrabbi/hello:1.0.0"}},
 			{"id": 5, "environment": "production", "payload": ""}
 		]`)
+	})
+	mux.HandleFunc("GET /repos/sifatulrabbi/many/deployments", func(w http.ResponseWriter, r *http.Request) {
+		f.requireToken(r)
+		page := r.URL.Query().Get("page")
+		f.pagesServed = append(f.pagesServed, page)
+		first := map[string]int{"1": 100, "2": 90}[page]
+		count := map[string]int{"1": 10, "2": 2}[page]
+		var list []map[string]any
+		for id := first; id > first-count; id-- {
+			list = append(list, map[string]any{"id": id, "environment": "production"})
+		}
+		json.NewEncoder(w).Encode(list)
 	})
 	mux.HandleFunc("GET /repos/sifatulrabbi/hello/deployments/7/statuses", func(w http.ResponseWriter, r *http.Request) {
 		f.requireToken(r)
@@ -155,15 +170,15 @@ func TestInstallationTokenIsReusedUntilNearExpiryThenRefreshed(t *testing.T) {
 	client := newClient(api, c)
 	ctx := context.Background()
 
-	client.ListDeployments(ctx, "sifatulrabbi/hello", "production")
+	collect(client.ListDeployments(ctx, "sifatulrabbi/hello", "production"))
 	c.now = c.now.Add(50 * time.Minute)
-	client.ListDeployments(ctx, "sifatulrabbi/hello", "production")
+	collect(client.ListDeployments(ctx, "sifatulrabbi/hello", "production"))
 	if api.tokensIssued != 1 {
 		t.Fatalf("issued %d tokens, want the first one reused", api.tokensIssued)
 	}
 
 	c.now = c.now.Add(6 * time.Minute)
-	client.ListDeployments(ctx, "sifatulrabbi/hello", "production")
+	collect(client.ListDeployments(ctx, "sifatulrabbi/hello", "production"))
 	if api.tokensIssued != 2 {
 		t.Fatalf("issued %d tokens, want a refresh within 5 minutes of expiry", api.tokensIssued)
 	}
@@ -173,7 +188,7 @@ func TestListDeploymentsReadsImageRefAndCreator(t *testing.T) {
 	c := &clock{now: time.Now()}
 	api := newFakeGitHubAPI(t, c)
 
-	got, err := newClient(api, c).ListDeployments(context.Background(), "sifatulrabbi/hello", "production")
+	got, err := collect(newClient(api, c).ListDeployments(context.Background(), "sifatulrabbi/hello", "production"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +204,38 @@ func TestListDeploymentsReadsImageRefAndCreator(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
+}
+
+func TestListDeploymentsPagesOnlyAsFarAsTheCallerReads(t *testing.T) {
+	c := &clock{now: time.Now()}
+	api := newFakeGitHubAPI(t, c)
+	client := newClient(api, c)
+
+	for range client.ListDeployments(context.Background(), "sifatulrabbi/many", "production") {
+		break
+	}
+	if !slices.Equal(api.pagesServed, []string{"1"}) {
+		t.Fatalf("served pages %v for a caller that read one Deployment", api.pagesServed)
+	}
+
+	all, err := collect(client.ListDeployments(context.Background(), "sifatulrabbi/many", "production"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 12 || all[0].ID != 100 || all[11].ID != 89 {
+		t.Fatalf("got %+v", all)
+	}
+}
+
+func collect(list iter.Seq2[deployagent.Deployment, error]) ([]deployagent.Deployment, error) {
+	var out []deployagent.Deployment
+	for d, err := range list {
+		if err != nil {
+			return out, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 func TestLatestState(t *testing.T) {
@@ -221,7 +268,7 @@ func TestAPIErrorsCarryGitHubsMessage(t *testing.T) {
 	c := &clock{now: time.Now()}
 	api := newFakeGitHubAPI(t, c)
 
-	_, err := newClient(api, c).ListDeployments(context.Background(), "sifatulrabbi/other", "production")
+	_, err := collect(newClient(api, c).ListDeployments(context.Background(), "sifatulrabbi/other", "production"))
 
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("err %v", err)

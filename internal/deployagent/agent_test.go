@@ -3,6 +3,7 @@ package deployagent_test
 import (
 	"context"
 	"errors"
+	"iter"
 	"slices"
 	"strings"
 	"testing"
@@ -24,14 +25,14 @@ func (f *fakeGitHub) create(repo string, d deployagent.Deployment) {
 	f.deployments[repo] = append(f.deployments[repo], d)
 }
 
-func (f *fakeGitHub) ListDeployments(_ context.Context, repo, environment string) ([]deployagent.Deployment, error) {
-	var out []deployagent.Deployment
-	for _, d := range f.deployments[repo] {
-		if d.Environment == environment {
-			out = append(out, d)
+func (f *fakeGitHub) ListDeployments(_ context.Context, repo, environment string) iter.Seq2[deployagent.Deployment, error] {
+	return func(yield func(deployagent.Deployment, error) bool) {
+		for _, d := range slices.Backward(f.deployments[repo]) {
+			if d.Environment == environment && !yield(d, nil) {
+				return
+			}
 		}
 	}
-	return out, nil
 }
 
 func (f *fakeGitHub) LatestState(_ context.Context, _ string, id int64) (deployagent.State, error) {
@@ -371,7 +372,7 @@ type countingGitHub struct {
 	onList func(repo string)
 }
 
-func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
+func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) iter.Seq2[deployagent.Deployment, error] {
 	c.onList(repo)
 	return c.fakeGitHub.ListDeployments(ctx, repo, environment)
 }
@@ -509,5 +510,106 @@ func TestReportsFailureWhenTheDeployTimesOut(t *testing.T) {
 	got := gh.statuses[7]
 	if len(got) != 2 || got[1].State != deployagent.Failure || !strings.HasPrefix(got[1].Description, "deploy timed out") {
 		t.Fatalf("statuses %+v", got)
+	}
+}
+
+func TestCatchesUpOnTheNewestDeploymentAndRetiresTheOnesItSuperseded(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 5, Environment: "production", Image: "sifatulrabbi/hello:0.8.0"})
+	gh.create(repo, deployagent.Deployment{ID: 6, Environment: "production", Image: "sifatulrabbi/hello:0.9.0"})
+	gh.statuses[6] = []deployagent.Status{{State: deployagent.Success}, {State: deployagent.Inactive}}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	gh.create(repo, deployagent.Deployment{ID: 8, Environment: "production", Image: "sifatulrabbi/hello:1.1.0"})
+	gh.statuses[8] = []deployagent.Status{{State: deployagent.InProgress}}
+	gh.create(repo, deployagent.Deployment{ID: 9, Environment: "production", Image: "sifatulrabbi/hello:1.2.0"})
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.2.0"}) {
+		t.Fatalf("applied %v", rt.applied)
+	}
+	if got := gh.states(9); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Success}) {
+		t.Fatalf("newest statuses %v", got)
+	}
+	for _, id := range []int64{7, 8} {
+		if got := gh.statuses[id]; len(got) == 0 || got[len(got)-1] != (deployagent.Status{State: deployagent.Inactive, Description: "Superseded by Deployment 9"}) {
+			t.Fatalf("deployment %d statuses %+v", id, got)
+		}
+	}
+	if len(gh.statuses[5]) != 0 || len(gh.statuses[6]) != 2 {
+		t.Fatalf("touched Deployments from the last inactive one back: 5 %v, 6 %v", gh.states(5), gh.states(6))
+	}
+}
+
+func TestRetiresThePreviousSuccessOnlyWhenTheNewestSucceeds(t *testing.T) {
+	for name, c := range map[string]struct {
+		healthyAt int
+		want      []deployagent.State
+	}{
+		"newest succeeds": {1, []deployagent.State{deployagent.Success, deployagent.Inactive}},
+		"newest fails":    {0, []deployagent.State{deployagent.Success}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub()
+			gh.create(repo, deployagent.Deployment{ID: 3, Environment: "production", Image: "sifatulrabbi/hello:0.9.0"})
+			gh.create(repo, deployagent.Deployment{ID: 4, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+			gh.statuses[4] = []deployagent.Status{{State: deployagent.Success}}
+			gh.create(repo, deployagent.Deployment{ID: 5, Environment: "production", Image: "sifatulrabbi/hello:1.1.0"})
+			gh.statuses[5] = []deployagent.Status{{State: deployagent.Failure}}
+			gh.create(repo, deployagent.Deployment{ID: 9, Environment: "production", Image: "sifatulrabbi/hello:1.2.0"})
+
+			newAgent(gh, &fakeRuntime{healthyAt: c.healthyAt}, helloApp()).Poll(context.Background())
+
+			if got := gh.states(4); !slices.Equal(got, c.want) {
+				t.Fatalf("previous success statuses %v, want %v", got, c.want)
+			}
+			if got := gh.states(5); !slices.Equal(got, []deployagent.State{deployagent.Failure}) {
+				t.Fatalf("earlier failure statuses %v", got)
+			}
+			if len(gh.statuses[3]) != 0 {
+				t.Fatalf("touched a Deployment before the previous success: %v", gh.states(3))
+			}
+		})
+	}
+}
+
+func TestRetiresSupersededDeploymentsAPreviousRunLeftBehind(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 8, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	gh.create(repo, deployagent.Deployment{ID: 9, Environment: "production", Image: "sifatulrabbi/hello:1.1.0"})
+	gh.statuses[9] = []deployagent.Status{{State: deployagent.InProgress}, {State: deployagent.Success}}
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if len(rt.applied) != 0 {
+		t.Fatalf("applied %v", rt.applied)
+	}
+	if got := gh.states(8); !slices.Equal(got, []deployagent.State{deployagent.Inactive}) {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestRollsBackToAnOlderImageThroughANewDeployment(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	agent := newAgent(gh, rt, helloApp())
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	agent.Poll(context.Background())
+	gh.create(repo, deployagent.Deployment{ID: 8, Environment: "production", Image: "sifatulrabbi/hello:1.1.0"})
+	agent.Poll(context.Background())
+
+	gh.create(repo, deployagent.Deployment{ID: 9, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	agent.Poll(context.Background())
+
+	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.0.0", "sifatulrabbi/hello:1.1.0", "sifatulrabbi/hello:1.0.0"}) {
+		t.Fatalf("applied %v", rt.applied)
+	}
+	if got := gh.states(9); got[len(got)-1] != deployagent.Success {
+		t.Fatalf("rollback statuses %v", got)
+	}
+	if got := gh.states(8); got[len(got)-1] != deployagent.Inactive {
+		t.Fatalf("rolled-back-from statuses %v", got)
 	}
 }

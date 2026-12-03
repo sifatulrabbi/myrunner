@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,25 +83,35 @@ func (c *Client) installationToken(ctx context.Context) (string, error) {
 	return c.token, nil
 }
 
-func (c *Client) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
-	var out []struct {
-		ID          int64  `json:"id"`
-		Environment string `json:"environment"`
-		Ref         string `json:"ref"`
-		Creator     struct {
-			Login string `json:"login"`
-		} `json:"creator"`
-		Payload json.RawMessage `json:"payload"`
+const deploymentsPerPage = 10
+
+func (c *Client) ListDeployments(ctx context.Context, repo, environment string) iter.Seq2[deployagent.Deployment, error] {
+	return func(yield func(deployagent.Deployment, error) bool) {
+		for page := 1; ; page++ {
+			var out []struct {
+				ID          int64  `json:"id"`
+				Environment string `json:"environment"`
+				Ref         string `json:"ref"`
+				Creator     struct {
+					Login string `json:"login"`
+				} `json:"creator"`
+				Payload json.RawMessage `json:"payload"`
+			}
+			query := url.Values{"environment": {environment}, "per_page": {strconv.Itoa(deploymentsPerPage)}, "page": {strconv.Itoa(page)}}
+			if err := c.authed(ctx, http.MethodGet, "/repos/"+repo+"/deployments?"+query.Encode(), nil, &out); err != nil {
+				yield(deployagent.Deployment{}, err)
+				return
+			}
+			for _, d := range out {
+				if !yield(deployagent.Deployment{ID: d.ID, Environment: d.Environment, Image: imageFrom(d.Payload), Ref: d.Ref, Creator: d.Creator.Login}, nil) {
+					return
+				}
+			}
+			if len(out) < deploymentsPerPage {
+				return
+			}
+		}
 	}
-	query := url.Values{"environment": {environment}, "per_page": {"10"}}
-	if err := c.authed(ctx, http.MethodGet, "/repos/"+repo+"/deployments?"+query.Encode(), nil, &out); err != nil {
-		return nil, err
-	}
-	list := make([]deployagent.Deployment, 0, len(out))
-	for _, d := range out {
-		list = append(list, deployagent.Deployment{ID: d.ID, Environment: d.Environment, Image: imageFrom(d.Payload), Ref: d.Ref, Creator: d.Creator.Login})
-	}
-	return list, nil
 }
 
 func imageFrom(payload json.RawMessage) string {

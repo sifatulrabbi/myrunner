@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"iter"
 	"log/slog"
 	"net"
 	"net/http"
@@ -44,8 +45,8 @@ type oneDeployment struct {
 	statuses []deployagent.Status
 }
 
-func (o *oneDeployment) ListDeployments(context.Context, string, string) ([]deployagent.Deployment, error) {
-	return []deployagent.Deployment{o.Deployment}, nil
+func (o *oneDeployment) ListDeployments(context.Context, string, string) iter.Seq2[deployagent.Deployment, error] {
+	return func(yield func(deployagent.Deployment, error) bool) { yield(o.Deployment, nil) }
 }
 
 func (o *oneDeployment) LatestState(context.Context, string, int64) (deployagent.State, error) {
