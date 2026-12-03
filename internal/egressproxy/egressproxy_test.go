@@ -23,3 +23,19 @@ default:
 		t.Fatalf("ACL:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestSmokescreenListensOnlyOnTheConfiguredAddressAndAcceptsClientsWithoutTLSRoles(t *testing.T) {
+	got, err := egressproxy.SmokescreenConfig("127.0.0.1:4750", "/state/egress/acl.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `ip: 127.0.0.1
+port: 4750
+acl_file: /state/egress/acl.yaml
+allow_missing_role: true
+`
+	if string(got) != want {
+		t.Fatalf("config:\n%s\nwant:\n%s", got, want)
+	}
+}

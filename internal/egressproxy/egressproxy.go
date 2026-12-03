@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -39,10 +40,29 @@ func ACL(allowlist []string) []byte {
 	return out
 }
 
+type smokescreenConfig struct {
+	IP               string `yaml:"ip"`
+	Port             uint16 `yaml:"port"`
+	ACLFile          string `yaml:"acl_file"`
+	AllowMissingRole bool   `yaml:"allow_missing_role"`
+}
+
+func SmokescreenConfig(listen, aclPath string) ([]byte, error) {
+	host, rawPort, err := net.SplitHostPort(listen)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.ParseUint(rawPort, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("port %q: %w", rawPort, err)
+	}
+	return yaml.Marshal(smokescreenConfig{IP: host, Port: uint16(port), ACLFile: aclPath, AllowMissingRole: true})
+}
+
 type Config struct {
 	Smokescreen string
 	Listen      string
-	ACLPath     string
+	Dir         string
 	Allowlist   []string
 	Logs        io.Writer
 }
@@ -56,25 +76,26 @@ type Proxy struct {
 const readyTimeout = 10 * time.Second
 
 func Start(ctx context.Context, cfg Config) (*Proxy, error) {
-	host, port, err := net.SplitHostPort(cfg.Listen)
-	if err != nil {
-		return nil, err
-	}
 	if conn, err := net.DialTimeout("tcp", cfg.Listen, time.Second); err == nil {
 		conn.Close()
 		return nil, fmt.Errorf("%s is already in use; is another smokescreen or myrunner running?", cfg.Listen)
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.ACLPath), 0o700); err != nil {
+	aclPath := filepath.Join(cfg.Dir, "acl.yaml")
+	configPath := filepath.Join(cfg.Dir, "smokescreen.yaml")
+	config, err := SmokescreenConfig(cfg.Listen, aclPath)
+	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(cfg.ACLPath, ACL(cfg.Allowlist), 0o600); err != nil {
+	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(cfg.Smokescreen,
-		"--listen-ip", host,
-		"--listen-port", port,
-		"--egress-acl-file", cfg.ACLPath,
-	)
+	if err := os.WriteFile(aclPath, ACL(cfg.Allowlist), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(configPath, config, 0o600); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(cfg.Smokescreen, "--config-file", configPath)
 	cmd.Stdout = cfg.Logs
 	cmd.Stderr = cfg.Logs
 	if err := cmd.Start(); err != nil {

@@ -59,12 +59,17 @@ egress:
   # Host names a Job may reach. "*.example.com" allows every subdomain of
   # example.com but not example.com itself. Addresses that resolve to private,
   # loopback or link-local ranges are refused even when listed.
+  # The runner itself needs these: github.com and the Actions service hosts
+  # under actions.githubusercontent.com (broker, pipelines, results-receiver,
+  # run, token), plus Azure blob storage, where it uploads Job logs and results
+  # (productionresultssa<N>.blob.core.windows.net).
   allowlist:
     - github.com
     - api.github.com
     - "*.actions.githubusercontent.com"
+    - "*.blob.core.windows.net"
 
-# Absolute path where myrunner keeps its own files (generated proxy ACL, each
+# Absolute path where myrunner keeps its own files (generated proxy config and ACL, each
 # VM's egress socket). Keep it short: each VM's socket path must fit macOS's
 # 103-byte unix socket limit.
 state_dir: /Users/sifatul/.local/state/myrunner

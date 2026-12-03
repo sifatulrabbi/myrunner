@@ -52,7 +52,7 @@ func run(configPath string) error {
 	proxy, err := egressproxy.Start(ctx, egressproxy.Config{
 		Smokescreen: cfg.Egress.Smokescreen,
 		Listen:      cfg.Egress.Listen,
-		ACLPath:     cfg.EgressACLPath(),
+		Dir:         cfg.EgressDir(),
 		Allowlist:   cfg.Egress.Allowlist,
 		Logs:        os.Stderr,
 	})
@@ -60,7 +60,7 @@ func run(configPath string) error {
 		return fmt.Errorf("egress proxy: %w", err)
 	}
 	defer proxy.Stop()
-	log.Info("egress proxy started", "listen", cfg.Egress.Listen, "acl", cfg.EgressACLPath(), "allowlist", cfg.Egress.Allowlist)
+	log.Info("egress proxy started", "listen", cfg.Egress.Listen, "dir", cfg.EgressDir(), "allowlist", cfg.Egress.Allowlist)
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

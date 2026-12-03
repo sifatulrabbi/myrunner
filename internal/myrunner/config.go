@@ -29,8 +29,8 @@ func (c Config) VMStateDir() string {
 	return filepath.Join(c.StateDir, "vm")
 }
 
-func (c Config) EgressACLPath() string {
-	return filepath.Join(c.StateDir, "egress-acl.yaml")
+func (c Config) EgressDir() string {
+	return filepath.Join(c.StateDir, "egress")
 }
 
 const (
