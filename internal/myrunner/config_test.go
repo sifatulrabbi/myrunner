@@ -23,7 +23,6 @@ scale_sets:
     installation_id: 188713248
     runner_group: Default
 egress:
-  smokescreen: /opt/bin/smokescreen
   allowlist: [github.com, "*.actions.githubusercontent.com"]
 state_dir: /var/myrunner
 `
@@ -112,7 +111,6 @@ func TestLoadConfigNamesTheBadField(t *testing.T) {
 		{"zero cpus", "state_dir:=>vm:\n  cpus: 0\nstate_dir:", "vm.cpus"},
 		{"bad memory", "state_dir:=>vm:\n  memory: lots\nstate_dir:", "vm.memory"},
 		{"proxy on all interfaces", "egress:=>egress:\n  listen: 0.0.0.0:4750", "egress.listen"},
-		{"relative smokescreen", "smokescreen: /opt/bin/smokescreen=>smokescreen: smokescreen", "egress.smokescreen"},
 		{"empty allowlist", `allowlist: [github.com, "*.actions.githubusercontent.com"]=>allowlist: []`, "egress.allowlist"},
 		{"allowlist url", `allowlist: [github.com, "*.actions.githubusercontent.com"]=>allowlist: ["https://github.com"]`, "egress.allowlist[0]"},
 		{"relative state dir", "state_dir: /var/myrunner=>state_dir: state", "state_dir"},
@@ -139,7 +137,6 @@ func TestLoadConfigRequiresAScaleSet(t *testing.T) {
 github:
   app_id: "6045321"
 egress:
-  smokescreen: /opt/bin/smokescreen
   allowlist: [github.com]
 state_dir: /var/myrunner
 `))

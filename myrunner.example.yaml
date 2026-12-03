@@ -70,9 +70,6 @@ egress:
   # Where myrunner starts the egress proxy. Must be a loopback address.
   # Optional, default 127.0.0.1:4750.
   listen: 127.0.0.1:4750
-  # Absolute path to Stripe's smokescreen, installed with:
-  #   go install github.com/stripe/smokescreen/v2@ba23929ad7c964bc5d198494e43431068991319d
-  smokescreen: /Users/sifatul/go/bin/smokescreen
   # Host names a Job may reach, and the only part of the egress setup that is
   # configured: myrunner generates smokescreen's ACL from this list on every
   # start. "*.example.com" allows every subdomain of example.com but not

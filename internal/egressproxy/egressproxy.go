@@ -2,16 +2,17 @@ package egressproxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/stripe/smokescreen/v2/pkg/smokescreen"
 	"gopkg.in/yaml.v3"
 )
 
@@ -85,27 +86,22 @@ func SmokescreenConfig(listen, aclPath string) ([]byte, error) {
 }
 
 type Config struct {
-	Smokescreen string
-	Listen      string
-	Dir         string
-	Allowlist   []string
-	Logs        io.Writer
-	Refused     func(source, destination, reason string)
+	Listen    string
+	Dir       string
+	Allowlist []string
+	Logs      io.Writer
+	Refused   func(source, destination, reason string)
 }
 
 type Proxy struct {
-	cmd     *exec.Cmd
-	exited  chan struct{}
-	exitErr error
+	quit   chan interface{}
+	exited chan struct{}
+	once   sync.Once
 }
 
-const readyTimeout = 10 * time.Second
+const stopTimeout = 15 * time.Second
 
 func Start(ctx context.Context, cfg Config) (*Proxy, error) {
-	if conn, err := net.DialTimeout("tcp", cfg.Listen, time.Second); err == nil {
-		conn.Close()
-		return nil, fmt.Errorf("%s is already in use; is another smokescreen or myrunner running?", cfg.Listen)
-	}
 	aclPath := filepath.Join(cfg.Dir, "acl.yaml")
 	configPath := filepath.Join(cfg.Dir, "smokescreen.yaml")
 	config, err := SmokescreenConfig(cfg.Listen, aclPath)
@@ -121,63 +117,40 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	if err := os.WriteFile(configPath, config, 0o600); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(cfg.Smokescreen, "--config-file", configPath)
-	decisions := &decisionLog{logs: cfg.Logs, refused: cfg.Refused}
-	cmd.Stdout = decisions
-	cmd.Stderr = decisions
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start smokescreen: %w", err)
+	logger := slog.New(decisionHandler{next: slog.NewJSONHandler(cfg.Logs, nil), refused: cfg.Refused})
+	sc, err := smokescreen.LoadConfigWithLogger(configPath, logger)
+	if err != nil {
+		return nil, fmt.Errorf("smokescreen config: %w", err)
 	}
-	p := &Proxy{cmd: cmd, exited: make(chan struct{})}
-	go func() {
-		p.exitErr = cmd.Wait()
-		decisions.flush()
-		close(p.exited)
-	}()
-	if err := p.waitUntilListening(ctx, cfg.Listen); err != nil {
-		p.Stop()
+	if err := sc.Validate(); err != nil {
+		return nil, fmt.Errorf("smokescreen config: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return p, nil
-}
-
-func (p *Proxy) waitUntilListening(ctx context.Context, addr string) error {
-	deadline := time.After(readyTimeout)
-	for {
-		if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
-			conn.Close()
-			return nil
-		}
-		select {
-		case <-p.exited:
-			return fmt.Errorf("smokescreen exited before listening on %s: %v", addr, p.exitErr)
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline:
-			return fmt.Errorf("smokescreen did not listen on %s within %s", addr, readyTimeout)
-		case <-time.After(100 * time.Millisecond):
-		}
+	listener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("%s is already in use; is another myrunner running? %w", cfg.Listen, err)
 	}
+	sc.Listener = listener
+	p := &Proxy{quit: make(chan interface{}), exited: make(chan struct{})}
+	go func() {
+		defer close(p.exited)
+		smokescreen.StartWithConfig(sc, p.quit)
+	}()
+	return p, nil
 }
 
 func (p *Proxy) Exited() <-chan struct{} {
 	return p.exited
 }
 
-func (p *Proxy) ExitErr() error {
-	<-p.exited
-	return p.exitErr
-}
-
 func (p *Proxy) Stop() error {
-	if err := p.cmd.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return err
-	}
+	p.once.Do(func() { close(p.quit) })
 	select {
 	case <-p.exited:
-	case <-time.After(5 * time.Second):
-		p.cmd.Process.Kill()
-		<-p.exited
+		return nil
+	case <-time.After(stopTimeout):
+		return fmt.Errorf("egress proxy did not stop within %s", stopTimeout)
 	}
-	return nil
 }

@@ -64,12 +64,11 @@ func run(configPath string) error {
 	})
 
 	proxy, err := egressproxy.Start(ctx, egressproxy.Config{
-		Smokescreen: cfg.Egress.Smokescreen,
-		Listen:      cfg.Egress.Listen,
-		Dir:         cfg.EgressDir(),
-		Allowlist:   cfg.Egress.Allowlist,
-		Logs:        os.Stderr,
-		Refused:     daemon.EgressRefused,
+		Listen:    cfg.Egress.Listen,
+		Dir:       cfg.EgressDir(),
+		Allowlist: cfg.Egress.Allowlist,
+		Logs:      os.Stderr,
+		Refused:   daemon.EgressRefused,
 	})
 	if err != nil {
 		return fmt.Errorf("egress proxy: %w", err)
@@ -82,7 +81,7 @@ func run(configPath string) error {
 	go func() {
 		select {
 		case <-proxy.Exited():
-			cancel(fmt.Errorf("egress proxy exited: %v", proxy.ExitErr()))
+			cancel(errors.New("egress proxy exited"))
 		case <-ctx.Done():
 		}
 	}()

@@ -74,9 +74,8 @@ type DiskConfig struct {
 }
 
 type EgressConfig struct {
-	Listen      string   `yaml:"listen"`
-	Smokescreen string   `yaml:"smokescreen"`
-	Allowlist   []string `yaml:"allowlist"`
+	Listen    string   `yaml:"listen"`
+	Allowlist []string `yaml:"allowlist"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -158,9 +157,6 @@ func validate(cfg *Config) error {
 
 	if host, port, err := net.SplitHostPort(cfg.Egress.Listen); err != nil || port == "" || !isLoopback(host) {
 		fail("egress.listen", "must be a loopback host:port, e.g. 127.0.0.1:4750")
-	}
-	if !filepath.IsAbs(cfg.Egress.Smokescreen) {
-		fail("egress.smokescreen", "must be an absolute path to the smokescreen binary")
 	}
 	if len(cfg.Egress.Allowlist) == 0 {
 		fail("egress.allowlist", "at least one host is required")

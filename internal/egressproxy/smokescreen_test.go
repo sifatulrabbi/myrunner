@@ -4,12 +4,9 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"go/build"
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -51,18 +48,6 @@ func (r *refusals) waitFor(t *testing.T, source string) refusal {
 	return refusal{}
 }
 
-func smokescreenBinary(t *testing.T) string {
-	t.Helper()
-	path := os.Getenv("MYRUNNER_SMOKESCREEN")
-	if path == "" {
-		path = filepath.Join(build.Default.GOPATH, "bin", "smokescreen")
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Skipf("smokescreen not installed at %s (set MYRUNNER_SMOKESCREEN): %v", path, err)
-	}
-	return path
-}
-
 func freeLoopbackAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -78,12 +63,11 @@ func startProxy(t *testing.T, allowlist []string, logs io.Writer) (string, *refu
 	seen := &refusals{}
 	listen := freeLoopbackAddr(t)
 	proxy, err := egressproxy.Start(context.Background(), egressproxy.Config{
-		Smokescreen: smokescreenBinary(t),
-		Listen:      listen,
-		Dir:         t.TempDir(),
-		Allowlist:   allowlist,
-		Logs:        logs,
-		Refused:     seen.record,
+		Listen:    listen,
+		Dir:       t.TempDir(),
+		Allowlist: allowlist,
+		Logs:      logs,
+		Refused:   seen.record,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -170,4 +154,40 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(p)
+}
+
+func TestAStoppedProxyFreesItsAddressForTheNextOne(t *testing.T) {
+	listen := freeLoopbackAddr(t)
+	cfg := egressproxy.Config{Listen: listen, Dir: t.TempDir(), Allowlist: []string{"allowed.example"}, Logs: io.Discard}
+	first, err := egressproxy.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first.Exited():
+	default:
+		t.Fatal("Stop returned before the proxy exited")
+	}
+
+	second, err := egressproxy.Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("restart on %s: %v", listen, err)
+	}
+	second.Stop()
+}
+
+func TestStartFailsWhenTheAddressIsTaken(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	_, err = egressproxy.Start(context.Background(), egressproxy.Config{Listen: taken.Addr().String(), Dir: t.TempDir(), Allowlist: []string{"allowed.example"}, Logs: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), taken.Addr().String()) {
+		t.Fatalf("err %v, want one naming %s", err, taken.Addr())
+	}
 }
