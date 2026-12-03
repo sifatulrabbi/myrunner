@@ -23,7 +23,7 @@ The builder VM uses 2 CPUs and 2 GB while it runs, so delete it after building.
 ## The GitHub Actions runner
 
 - The linux-arm64 runner (`RUNNER_VERSION`, `RUNNER_SHA256` in `Containerfile`) in `/opt/actions-runner`, plus its .NET dependencies, as its own layer after the Docker layer. The tarball is checked against the SHA-256 before it is unpacked. To update, bump both together from the [runner releases](https://github.com/actions/runner/releases).
-- `run-job` (`/usr/local/sbin/myrunner-run-job`), which **myrunner** runs with the just-in-time runner config on stdin, so the config never shows up in a process listing on the host or in the VM. It points `HTTPS_PROXY`/`HTTP_PROXY` at the egress relay, hands the config to the runner through `ACTIONS_RUNNER_INPUT_JITCONFIG`, and execs `run.sh`. The runner takes one job and exits. Its only argument is `--private-repos-only`, which **myrunner** passes for a **Scale set** with `private_repos_only: true`.
+- `run-job` (`/usr/local/sbin/myrunner-run-job`), which **myrunner** runs with the just-in-time runner config on stdin, so the config never shows up in a process listing on the host or in the VM. It hands the config to the runner through `ACTIONS_RUNNER_INPUT_JITCONFIG`, and execs `run.sh`. The runner takes one job and exits. Its only argument is `--private-repos-only`, which **myrunner** passes for a **Scale set** with `private_repos_only: true`.
 
 ## The Trusted trigger gate
 

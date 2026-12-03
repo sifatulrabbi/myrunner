@@ -1,7 +1,5 @@
 #!/bin/sh
 set -eu
-egress_proxy=http://127.0.0.1:3128
-no_proxy_hosts=localhost,127.0.0.1
 runner_dir=${MYRUNNER_RUNNER_DIR:-/opt/actions-runner}
 job_started_hook=/usr/local/libexec/myrunner/job-started.sh
 usage() {
@@ -16,8 +14,6 @@ fi
 jit_config=
 IFS= read -r jit_config || true
 [ -n "$jit_config" ] || usage
-export HTTPS_PROXY="$egress_proxy" HTTP_PROXY="$egress_proxy" NO_PROXY="$no_proxy_hosts"
-export https_proxy="$egress_proxy" http_proxy="$egress_proxy" no_proxy="$no_proxy_hosts"
 export RUNNER_ALLOW_RUNASROOT=1
 export ACTIONS_RUNNER_HOOK_JOB_STARTED="$job_started_hook"
 ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" exec "$runner_dir/run.sh" </dev/null
