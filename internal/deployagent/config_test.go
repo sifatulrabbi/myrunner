@@ -51,6 +51,9 @@ func TestConfigErrorsNameTheBadField(t *testing.T) {
 		"relative state dir":   {"state_dir: /var/lib/deploy-agent", "state_dir: state", "state_dir"},
 		"missing image repo":   {"image_repository: ghcr.io/sifatulrabbi/hello", "", "apps[0].image_repository"},
 		"image repo with tag":  {"image_repository: ghcr.io/sifatulrabbi/hello", "image_repository: ghcr.io/sifatulrabbi/hello:1", "apps[0].image_repository"},
+		"plain http api":       {"keychain_service: myrunner-deploy-agent", "keychain_service: myrunner-deploy-agent\n  api_url: http://github.example.com/api/v3", "github.api_url"},
+		"name with a path":     {"  - repo: sifatulrabbi/hello", "  - name: ../hello\n    repo: sifatulrabbi/hello", "apps[0].name"},
+		"service with a flag":  {"service: web", "service: --web", "apps[0].service"},
 		"unknown field":        {"service: web", "service: web\n    servce: web", "servce"},
 	}
 	for name, c := range cases {
@@ -59,6 +62,14 @@ func TestConfigErrorsNameTheBadField(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.field) {
 				t.Fatalf("err %v, want it to name %s", err, c.field)
 			}
+		})
+	}
+}
+
+func TestConfigAllowsPlainHTTPAPIOnlyOnLoopback(t *testing.T) {
+	for _, api := range []string{"http://127.0.0.1:8080", "http://localhost:8080/api/v3", "http://[::1]:8080"} {
+		t.Run(api, func(t *testing.T) {
+			loadYAML(t, strings.Replace(validConfig, "keychain_service: myrunner-deploy-agent", "keychain_service: myrunner-deploy-agent\n  api_url: "+api, 1))
 		})
 	}
 }

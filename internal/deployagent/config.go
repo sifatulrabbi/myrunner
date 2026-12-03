@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -68,6 +70,9 @@ func validate(cfg Config) error {
 	if cfg.GitHub.InstallationID <= 0 {
 		fail("github.installation_id", "required")
 	}
+	if !secureAPIURL(cfg.GitHub.APIURL) {
+		fail("github.api_url", "must be an https URL (http only for localhost)")
+	}
 	if !filepath.IsAbs(cfg.StateDir) {
 		fail("state_dir", "must be an absolute path")
 	}
@@ -89,8 +94,8 @@ func validate(cfg Config) error {
 		if !filepath.IsAbs(app.ComposeDir) {
 			fail(field("compose_dir"), "must be an absolute path")
 		}
-		if app.Service == "" {
-			fail(field("service"), "required")
+		if !composeName.MatchString(app.Service) {
+			fail(field("service"), "must match "+composeName.String())
 		}
 		if !filepath.IsAbs(app.EnvFile) {
 			fail(field("env_file"), "must be an absolute path")
@@ -98,12 +103,35 @@ func validate(cfg Config) error {
 		if u, err := url.Parse(app.HealthCheck.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			fail(field("health_check.url"), "must be an http(s) URL")
 		}
+		if !composeName.MatchString(app.Name) {
+			fail(field("name"), "must match "+composeName.String())
+		}
 		if names[app.Name] {
 			fail(field("name"), fmt.Sprintf("%q is used by another app", app.Name))
 		}
 		names[app.Name] = true
 	}
 	return errors.Join(errs...)
+}
+
+var composeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func secureAPIURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	if u.Hostname() == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {
