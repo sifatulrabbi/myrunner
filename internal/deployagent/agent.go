@@ -122,7 +122,7 @@ func (a *Agent) poll(ctx context.Context, app App) {
 		return
 	}
 	a.handled[app.Name] = newest.ID
-	if alreadyReported(state) {
+	if finished(state) {
 		return
 	}
 	log = log.With("deployment", newest.ID, "image", newest.Image)
@@ -164,8 +164,12 @@ func (a *Agent) waitHealthy(ctx context.Context, hc HealthCheck) error {
 	}
 }
 
+const reportTimeout = 15 * time.Second
+
 func (a *Agent) report(ctx context.Context, app App, id int64, status Status, log *slog.Logger) {
 	status.Description = truncate(status.Description, 140)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
+	defer cancel()
 	if err := a.deployments.CreateStatus(ctx, app.Repo, id, status); err != nil {
 		log.Error("create deployment status", "state", status.State, "err", err)
 		return
@@ -184,8 +188,8 @@ func newestOf(list []Deployment) (Deployment, bool) {
 	return newest, found
 }
 
-func alreadyReported(s State) bool {
-	return s != "" && s != queued && s != pending
+func finished(s State) bool {
+	return s != "" && s != queued && s != pending && s != InProgress
 }
 
 func truncate(s string, max int) string {

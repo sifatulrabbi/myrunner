@@ -41,7 +41,10 @@ func (f *fakeGitHub) LatestState(_ context.Context, _ string, id int64) (deploya
 	return s[len(s)-1].State, nil
 }
 
-func (f *fakeGitHub) CreateStatus(_ context.Context, _ string, id int64, status deployagent.Status) error {
+func (f *fakeGitHub) CreateStatus(ctx context.Context, _ string, id int64, status deployagent.Status) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	f.statuses[id] = append(f.statuses[id], status)
 	return nil
 }
@@ -62,9 +65,13 @@ type fakeRuntime struct {
 	applyErr   error
 	healthyAt  int
 	appliedFor []deployagent.App
+	pull       func(ctx context.Context) error
 }
 
-func (f *fakeRuntime) Pull(_ context.Context, image string) error {
+func (f *fakeRuntime) Pull(ctx context.Context, image string) error {
+	if f.pull != nil {
+		return f.pull(ctx)
+	}
 	if f.pullErr != nil {
 		return f.pullErr
 	}
@@ -312,4 +319,36 @@ type countingGitHub struct {
 func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
 	c.onList()
 	return c.fakeGitHub.ListDeployments(ctx, repo, environment)
+}
+
+func TestReportsFailureWhenStoppedMidDeploy(t *testing.T) {
+	gh := newFakeGitHub()
+	ctx, stop := context.WithCancel(context.Background())
+	rt := &fakeRuntime{healthyAt: 1, pull: func(ctx context.Context) error {
+		stop()
+		return ctx.Err()
+	}}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+
+	newAgent(gh, rt, helloApp()).Poll(ctx)
+
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Failure}) {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestReappliesADeploymentAPreviousAgentRunLeftInProgress(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	gh.statuses[7] = []deployagent.Status{{State: deployagent.InProgress}}
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.0.0"}) {
+		t.Fatalf("applied %v", rt.applied)
+	}
+	if got := gh.states(7); got[len(got)-1] != deployagent.Success {
+		t.Fatalf("statuses %v", got)
+	}
 }
