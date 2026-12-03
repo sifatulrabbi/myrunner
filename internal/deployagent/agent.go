@@ -134,37 +134,41 @@ func (a *Agent) poll(ctx context.Context, app App) {
 		return
 	}
 	log = log.With("deployment", newest.ID, "image", newest.Image)
-	status := a.apply(ctx, app, newest, log)
+	status, stopped := a.apply(ctx, app, newest, log)
+	if stopped {
+		return
+	}
 	a.report(ctx, app, newest.ID, status, log)
 }
 
-func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) Status {
+func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) (status Status, stopped bool) {
 	if !allowed(app.AllowedCreators, d.Creator) {
-		return failed(log, "creator not allowed", fmt.Errorf("creator %q is not in allowed_creators", d.Creator))
+		return failed(log, "creator not allowed", fmt.Errorf("creator %q is not in allowed_creators", d.Creator)), false
 	}
 	if !allowed(app.AllowedRefs, d.Ref) {
-		return failed(log, "ref not allowed", fmt.Errorf("ref %q is not in allowed_refs", d.Ref))
+		return failed(log, "ref not allowed", fmt.Errorf("ref %q is not in allowed_refs", d.Ref)), false
 	}
 	if !validImage(d.Image) {
-		return failed(log, "invalid payload.image", fmt.Errorf("payload.image %q is not a valid image reference", d.Image))
+		return failed(log, "invalid payload.image", fmt.Errorf("payload.image %q is not a valid image reference", d.Image)), false
 	}
 	if err := imageAllowed(app, d.Image); err != nil {
-		return failed(log, "image not allowed", err)
+		return failed(log, "image not allowed", err), false
 	}
 	log.Info("applying deployment")
 	a.report(ctx, app, d.ID, Status{State: InProgress, Description: "Deploy agent is applying " + d.Image}, log)
 	deployCtx, cancel := context.WithTimeout(ctx, app.DeployTimeout)
 	defer cancel()
 	if phrase, err := a.rollOut(deployCtx, app, d.Image); err != nil {
-		switch {
-		case ctx.Err() != nil:
-			phrase = "Deploy agent stopped"
-		case deployCtx.Err() != nil:
+		if ctx.Err() != nil {
+			log.Info("stopped mid-deploy, leaving it in_progress for the next start", "err", err)
+			return Status{}, true
+		}
+		if deployCtx.Err() != nil {
 			phrase = "deploy timed out"
 		}
-		return failed(log, phrase, err)
+		return failed(log, phrase, err), false
 	}
-	return Status{State: Success, Description: "Running " + d.Image}
+	return Status{State: Success, Description: "Running " + d.Image}, false
 }
 
 func (a *Agent) rollOut(ctx context.Context, app App, image string) (string, error) {

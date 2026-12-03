@@ -30,7 +30,7 @@ gh api repos/OWNER/REPO/deployments -f ref="$GITHUB_REF_NAME" -f environment=pro
   -F auto_merge=false -F 'required_contexts[]' -f 'payload[image]=ghcr.io/owner/app@sha256:...'
 ```
 
-The agent applies the newest **Deployment** for each app's environment that hasn't finished: no status yet, or `queued`, `pending` or `in_progress`. It never re-applies one that ended in `success` or `failure`, even after a restart. One left `in_progress` by an agent that was killed mid-deploy is applied again when the agent returns; applying the same image twice is harmless. On a clean shutdown (SIGINT or SIGTERM) mid-deploy, the agent still reports `failure`. Pull, compose apply and health check must finish within the app's `deploy_timeout` (default 10m).
+The agent applies the newest **Deployment** for each app's environment that hasn't finished: no status yet, or `queued`, `pending` or `in_progress`. It never re-applies one that ended in `success` or `failure`, even after a restart. An agent stopped mid-deploy, whether killed or shut down with SIGINT or SIGTERM, leaves that **Deployment** `in_progress`, and the next start applies it again; applying the same image twice is harmless. A status the agent has already decided on is still sent while it shuts down. Pull, compose apply and health check must finish within the app's `deploy_timeout` (default 10m).
 
 Status descriptions are public to anyone who can read the repo, so they carry only fixed phrases such as `pull failed, see Deploy agent log`. The full error, which can include docker or compose output, goes only to the agent's local log. Catching up on older **Deployments** and marking superseded ones inactive is #12.
 

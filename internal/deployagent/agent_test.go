@@ -376,21 +376,53 @@ func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment 
 	return c.fakeGitHub.ListDeployments(ctx, repo, environment)
 }
 
-func TestReportsFailureWhenStoppedMidDeploy(t *testing.T) {
+func TestLeavesADeploymentInProgressWhenStoppedMidDeployAndResumesOnRestart(t *testing.T) {
 	gh := newFakeGitHub()
 	ctx, stop := context.WithCancel(context.Background())
-	rt := &fakeRuntime{healthyAt: 1, pull: func(ctx context.Context) error {
+	stopping := &fakeRuntime{pull: func(ctx context.Context) error {
 		stop()
 		return ctx.Err()
 	}}
 	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
 
-	newAgent(gh, rt, helloApp()).Poll(ctx)
+	newAgent(gh, stopping, helloApp()).Poll(ctx)
 
-	got := gh.statuses[7]
-	if len(got) != 2 || got[1].State != deployagent.Failure || !strings.HasPrefix(got[1].Description, "Deploy agent stopped") {
-		t.Fatalf("statuses %+v", got)
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress}) {
+		t.Fatalf("statuses after stop %v", got)
 	}
+
+	rt := &fakeRuntime{healthyAt: 1}
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.0.0"}) {
+		t.Fatalf("applied after restart %v", rt.applied)
+	}
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.InProgress, deployagent.Success}) {
+		t.Fatalf("statuses after restart %v", got)
+	}
+}
+
+func TestReportsTheOutcomeEvenIfStoppedRightAfterIt(t *testing.T) {
+	gh := newFakeGitHub()
+	ctx, stop := context.WithCancel(context.Background())
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	rt := &stoppingProbe{fakeRuntime: &fakeRuntime{healthyAt: 1}, stop: stop}
+
+	deployagent.New([]deployagent.App{helloApp()}, gh, rt, &fakeClock{}, nil).Poll(ctx)
+
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Success}) {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+type stoppingProbe struct {
+	*fakeRuntime
+	stop func()
+}
+
+func (s *stoppingProbe) Probe(ctx context.Context, url string) error {
+	defer s.stop()
+	return s.fakeRuntime.Probe(ctx, url)
 }
 
 func TestReappliesADeploymentAPreviousAgentRunLeftInProgress(t *testing.T) {
