@@ -39,3 +39,7 @@ _Avoid_: server, host, VM
 **Deployment**:
 A request to run one specific image version of an app on a **Deploy target**. The **Deploy target** pulls it; a **Job** never reaches into a **Deploy target**.
 _Avoid_: release, rollout, push
+
+**Deploy agent**:
+The process on a **Deploy target** that watches for **Deployments**, applies them, and reports their outcome.
+_Avoid_: deployer, CD bot, watcher
