@@ -45,11 +45,12 @@ type GitHubConfig struct {
 }
 
 type ScaleSetConfig struct {
-	Name           string `yaml:"name"`
-	URL            string `yaml:"url"`
-	InstallationID int64  `yaml:"installation_id"`
-	RunnerGroup    string `yaml:"runner_group"`
-	Docker         bool   `yaml:"docker"`
+	Name             string `yaml:"name"`
+	URL              string `yaml:"url"`
+	InstallationID   int64  `yaml:"installation_id"`
+	RunnerGroup      string `yaml:"runner_group"`
+	Docker           bool   `yaml:"docker"`
+	PrivateReposOnly bool   `yaml:"private_repos_only"`
 }
 
 func (s ScaleSetConfig) isOrg() bool {

@@ -342,7 +342,7 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 
 	runCtx, stopRunner := context.WithCancel(ctx)
 	go p.stopAfterJobEnds(runCtx, stopRunner, r, log)
-	res, err := vms.Run(runCtx, vm, strings.NewReader(jit.Encoded), runJobInVM)
+	res, err := vms.Run(runCtx, vm, strings.NewReader(jit.Encoded), p.runJobArgv()...)
 	stopRunner()
 	switch {
 	case err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled):
@@ -353,6 +353,13 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 		log.Info("runner exited", "exit_code", res.ExitCode)
 	}
 	p.retire(r, vm, begin, log)
+}
+
+func (p *pool) runJobArgv() []string {
+	if p.cfg.PrivateReposOnly {
+		return []string{runJobInVM, "--private-repos-only"}
+	}
+	return []string{runJobInVM}
 }
 
 func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log *slog.Logger) {

@@ -1,0 +1,51 @@
+{
+  "action": "opened",
+  "number": 4887,
+  "pull_request": {
+    "number": 4887,
+    "head": {
+      "ref": "fix/job-message-cancellation-token",
+      "sha": "fd160553d695d20f56fca4b62e54e2ecc7ed9565",
+      "repo": {
+        "id": 1446340443,
+        "name": "runner",
+        "full_name": "unsafePtr/runner",
+        "private": false,
+        "visibility": "public",
+        "fork": true,
+        "owner": {
+          "login": "unsafePtr"
+        }
+      }
+    },
+    "base": {
+      "ref": "main",
+      "sha": "aea9aaa3a0b49933412c6f59d7f05be037207a28",
+      "repo": {
+        "id": 184286875,
+        "name": "runner",
+        "full_name": "actions/runner",
+        "private": false,
+        "visibility": "public",
+        "fork": false,
+        "owner": {
+          "login": "actions"
+        }
+      }
+    }
+  },
+  "repository": {
+    "id": 184286875,
+    "name": "runner",
+    "full_name": "actions/runner",
+    "private": false,
+    "visibility": "public",
+    "fork": false,
+    "owner": {
+      "login": "actions"
+    }
+  },
+  "sender": {
+    "login": "unsafePtr"
+  }
+}

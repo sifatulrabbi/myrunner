@@ -23,7 +23,7 @@ One GitHub Actions job that targets a **Scale set**. **Jobs** run one at a time 
 _Avoid_: run, build, task
 
 **Trusted trigger**:
-An event allowed to start a **Job**: a pull request into `main` from a branch of the same repository, a push to `main`, or a manual dispatch. Pull requests from forks are never trusted.
+An event allowed to start a **Job**: a pull request into `main` from a branch of the same repository, a push to `main`, or a manual dispatch on `main`. Pull requests from forks are never trusted.
 _Avoid_: allowed event, safe trigger
 
 **Egress allowlist**:

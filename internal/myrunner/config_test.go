@@ -53,6 +53,9 @@ func TestLoadConfigFillsDefaults(t *testing.T) {
 	if cfg.ScaleSets[0].Docker {
 		t.Error("docker must default to off")
 	}
+	if cfg.ScaleSets[0].PrivateReposOnly {
+		t.Error("private_repos_only must default to off")
+	}
 	if cfg.SlogLevel() != slog.LevelInfo {
 		t.Errorf("log_level %v", cfg.LogLevel)
 	}
@@ -67,6 +70,17 @@ func TestLoadConfigParsesMemoryUnits(t *testing.T) {
 		if cfg.VM.MemoryMiB != mib {
 			t.Errorf("%s parsed as %d MiB, want %d", memory, cfg.VM.MemoryMiB, mib)
 		}
+	}
+}
+
+func TestLoadConfigReadsPrivateReposOnlyPerScaleSet(t *testing.T) {
+	body := strings.Replace(validConfig, "installation_id: 188713248", "installation_id: 188713248\n    private_repos_only: true", 1)
+	cfg, err := myrunner.LoadConfig(writeConfig(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScaleSets[0].PrivateReposOnly || !cfg.ScaleSets[1].PrivateReposOnly {
+		t.Errorf("private_repos_only %v, %v; want only the second scale set", cfg.ScaleSets[0].PrivateReposOnly, cfg.ScaleSets[1].PrivateReposOnly)
 	}
 }
 

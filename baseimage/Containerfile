@@ -1,3 +1,12 @@
+FROM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS trigger-gate
+
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY internal/triggergate internal/triggergate
+COPY cmd/trigger-gate cmd/trigger-gate
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOPROXY=off GOFLAGS=-mod=readonly \
+    go build -trimpath -o /out/trigger-gate ./cmd/trigger-gate
+
 FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 
 ARG DEBIAN_SNAPSHOT=20261123T000000Z
@@ -65,7 +74,16 @@ RUN printf '%s\n' \
 ENV http_proxy=${EGRESS_PROXY} https_proxy=${EGRESS_PROXY} no_proxy=${NO_PROXY_HOSTS} \
     HTTP_PROXY=${EGRESS_PROXY} HTTPS_PROXY=${EGRESS_PROXY} NO_PROXY=${NO_PROXY_HOSTS}
 
-COPY vm-init /usr/local/sbin/myrunner-vm-init
-COPY run-job /usr/local/sbin/myrunner-run-job
+COPY baseimage/vm-init /usr/local/sbin/myrunner-vm-init
+COPY baseimage/run-job /usr/local/sbin/myrunner-run-job
+
+COPY --from=trigger-gate /out/trigger-gate /usr/local/libexec/myrunner/trigger-gate
+COPY baseimage/job-started.sh baseimage/job-started-private-repos-only.sh /usr/local/libexec/myrunner/
+RUN printf '{"ref":"refs/heads/main","repository":{"private":true}}' > /tmp/event.json \
+ && export GITHUB_EVENT_PATH=/tmp/event.json \
+ && GITHUB_EVENT_NAME=workflow_dispatch /usr/local/libexec/myrunner/job-started.sh \
+ && GITHUB_EVENT_NAME=workflow_dispatch /usr/local/libexec/myrunner/job-started-private-repos-only.sh \
+ && ! GITHUB_EVENT_NAME=pull_request_target /usr/local/libexec/myrunner/job-started.sh \
+ && rm /tmp/event.json
 
 ENTRYPOINT ["/usr/local/sbin/myrunner-vm-init"]

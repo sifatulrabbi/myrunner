@@ -40,6 +40,10 @@ scale_sets:
     # Whether the VM starts a Docker daemon for each Job. Optional, default
     # false.
     docker: false
+    # The fallback if the Trusted trigger gate is ever shown to be
+    # bypassable: when true, every Job from a public repository fails before
+    # its first step. Optional, default false.
+    private_repos_only: false
   - name: sifatul-api
     url: https://github.com/sifatulrabbi/sifatul-api
     installation_id: 188713100
