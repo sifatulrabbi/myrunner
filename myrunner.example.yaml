@@ -21,7 +21,8 @@ github:
 scale_sets:
     # The Scale set's name, which is also its only runs-on label. 1 to 40
     # lowercase letters, digits and '-'. myrunner creates the Scale set on
-    # GitHub if it does not exist yet, and reuses it if it does.
+    # GitHub if it does not exist yet, and reuses it if it does, resetting
+    # its labels and runner settings if they were changed by hand.
   - name: myrunner-canary
     # Where the Scale set is registered: https://github.com/<owner>/<repo> for
     # a repo Scale set, https://github.com/<org> for an org Scale set.
@@ -71,7 +72,7 @@ egress:
 
 # Absolute path where myrunner keeps its own files (generated proxy config and ACL, each
 # VM's egress socket). Keep it short: each VM's socket path must fit macOS's
-# 103-byte unix socket limit.
+# 103-byte unix socket limit; myrunner checks this at startup.
 state_dir: /Users/sifatul/.local/state/myrunner
 
 # debug, info, warn or error. Optional, default info.
