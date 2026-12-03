@@ -1,0 +1,33 @@
+package vmruntime
+
+import "context"
+
+const LeftoverLabel = "myrunner"
+
+const EgressProxyInVM = "http://127.0.0.1:3128"
+
+type Spec struct {
+	Name           string
+	CPUs           int
+	MemoryMiB      int
+	Docker         bool
+	HostEgressAddr string
+}
+
+type VM struct {
+	Name string
+}
+
+type Result struct {
+	ExitCode int
+	Output   string
+}
+
+type Runtime interface {
+	Create(ctx context.Context, spec Spec) (VM, error)
+	Run(ctx context.Context, vm VM, argv ...string) (Result, error)
+	Destroy(ctx context.Context, vm VM) error
+	Leftovers(ctx context.Context) ([]VM, error)
+	Prune(ctx context.Context) error
+	HostFreeBytes(ctx context.Context) (int64, error)
+}

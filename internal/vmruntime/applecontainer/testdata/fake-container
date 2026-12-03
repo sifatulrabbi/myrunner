@@ -1,0 +1,80 @@
+#!/bin/bash
+set -u
+state="$FAKE_CONTAINER_STATE"
+echo "$*" >> "$state/calls"
+
+last_arg() { eval "echo \${$#}"; }
+vm_file() { echo "$state/vm-$1"; }
+
+command=$1
+shift
+case "$command" in
+run)
+  name=""
+  label="none"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --name) name=$2; shift ;;
+    --label) label=${2#*=}; shift ;;
+    --volume) echo "$2" > "$state/volume-$name"; shift ;;
+    esac
+    shift
+  done
+  if [ -e "$state/run-fails" ]; then
+    echo "Error: run failed" >&2
+    exit 1
+  fi
+  echo "running $label" > "$(vm_file "$name")"
+  echo "$name"
+  ;;
+exec)
+  [ -e "$(vm_file "$1")" ] && [ ! -e "$state/never-ready" ] && exit 0
+  exit 1
+  ;;
+inspect)
+  if [ -e "$state/inspect-fails" ]; then
+    echo "Error: XPC connection error" >&2
+    exit 1
+  fi
+  if [ -e "$(vm_file "$1")" ]; then
+    echo "[]"
+    exit 0
+  fi
+  echo "Error: container not found: $1" >&2
+  exit 1
+  ;;
+stop)
+  name=$(last_arg "$@")
+  [ -e "$(vm_file "$name")" ] || { echo "Error: notFound" >&2; exit 1; }
+  read -r _ label < "$(vm_file "$name")"
+  echo "stopped $label" > "$(vm_file "$name")"
+  ;;
+delete)
+  name=$(last_arg "$@")
+  [ -e "$state/delete-ignored" ] && exit 0
+  [ -e "$(vm_file "$name")" ] || { echo "Error: notFound" >&2; exit 1; }
+  rm -f "$(vm_file "$name")"
+  ;;
+list)
+  printf '['
+  separator=""
+  for file in "$state"/vm-*; do
+    [ -e "$file" ] || continue
+    read -r vm_state label < "$file"
+    labels="{}"
+    [ "$label" != none ] && labels="{\"myrunner\": \"$label\"}"
+    printf '%s{"status": {"state": "%s"}, "configuration": {"id": "%s", "labels": %s}}' "$separator" "$vm_state" "${file#"$state"/vm-}" "$labels"
+    separator=","
+  done
+  printf ']\n'
+  ;;
+image)
+  ;;
+system)
+  printf '{"paths": {"appRoot": "%s"}}\n' "${FAKE_APP_ROOT:-}"
+  ;;
+*)
+  echo "fake-container: unknown command $command" >&2
+  exit 2
+  ;;
+esac

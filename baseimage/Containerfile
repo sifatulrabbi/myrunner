@@ -1,0 +1,34 @@
+FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+ARG DEBIAN_SNAPSHOT=20261123T000000Z
+
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+ && printf '%s\n' \
+    "Types: deb" \
+    "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}" \
+    "Suites: trixie trixie-updates" \
+    "Components: main" \
+    "Check-Valid-Until: no" \
+    "" \
+    "Types: deb" \
+    "URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}" \
+    "Suites: trixie-security" \
+    "Components: main" \
+    "Check-Valid-Until: no" \
+    > /etc/apt/sources.list.d/snapshot.sources \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    jq \
+    socat \
+    docker.io \
+    docker-cli \
+    iptables \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY vm-init /usr/local/sbin/myrunner-vm-init
+
+ENTRYPOINT ["/usr/local/sbin/myrunner-vm-init"]
