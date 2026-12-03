@@ -1,19 +1,33 @@
 #!/bin/sh
 set -eu
-runner_dir=${MYRUNNER_RUNNER_DIR:-/opt/actions-runner}
-job_started_hook=/usr/local/libexec/myrunner/job-started.sh
+root=${MYRUNNER_ROOT:-}
+hooks=$root/usr/local/libexec/myrunner
+job_started_hook=$hooks/job-started.sh
+refusal=$root/run/myrunner/trigger-refused
 usage() {
   echo "usage: myrunner-run-job [--private-repos-only] < <encoded just-in-time runner config>" >&2
   exit 2
 }
 if [ "$#" -eq 1 ] && [ "$1" = --private-repos-only ]; then
-  job_started_hook=/usr/local/libexec/myrunner/job-started-private-repos-only.sh
+  job_started_hook=$hooks/job-started-private-repos-only.sh
   shift
 fi
 [ "$#" -eq 0 ] || usage
 jit_config=
 IFS= read -r jit_config || true
 [ -n "$jit_config" ] || usage
+if [ ! -f "$job_started_hook" ] || [ ! -x "$job_started_hook" ]; then
+  echo "myrunner-run-job: the Trusted trigger gate hook $job_started_hook is missing or not executable; not starting the runner" >&2
+  exit 3
+fi
+mkdir -p "${refusal%/*}"
+rm -f "$refusal"
 export RUNNER_ALLOW_RUNASROOT=1
 export ACTIONS_RUNNER_HOOK_JOB_STARTED="$job_started_hook"
-ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" exec "$runner_dir/run.sh" </dev/null
+status=0
+ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" "$root/opt/actions-runner/run.sh" </dev/null || status=$?
+if [ -s "$refusal" ]; then
+  echo "myrunner-run-job: the Trusted trigger gate refused the Job and stopped the runner: $(cat "$refusal")" >&2
+  exit 4
+fi
+exit "$status"

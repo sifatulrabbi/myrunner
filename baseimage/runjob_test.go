@@ -57,23 +57,99 @@ func TestRunJobRefusesAMissingJITConfigOrOneOnTheCommandLine(t *testing.T) {
 	}
 }
 
-func TestRunJobAlwaysHooksTheTrustedTriggerGate(t *testing.T) {
-	runnerDir := t.TempDir()
-	fakeRunner := "#!/bin/sh\nprintf 'hook=%s\\n' \"$ACTIONS_RUNNER_HOOK_JOB_STARTED\"\n"
-	if err := os.WriteFile(filepath.Join(runnerDir, "run.sh"), []byte(fakeRunner), 0o755); err != nil {
+const (
+	gateHook        = "/usr/local/libexec/myrunner/job-started.sh"
+	privateGateHook = "/usr/local/libexec/myrunner/job-started-private-repos-only.sh"
+	refusalFile     = "/run/myrunner/trigger-refused"
+)
+
+type fakeVM struct{ root string }
+
+func newFakeVM(t *testing.T, runner string, hooks ...string) fakeVM {
+	t.Helper()
+	vm := fakeVM{root: t.TempDir()}
+	vm.write(t, "/opt/actions-runner/run.sh", "#!/bin/sh\nprintf 'runner started, hook=%s\\n' \"$ACTIONS_RUNNER_HOOK_JOB_STARTED\"\n"+runner, 0o755)
+	for _, hook := range hooks {
+		vm.write(t, hook, "#!/bin/sh\n", 0o755)
+	}
+	if err := os.MkdirAll(filepath.Join(vm.root, filepath.Dir(refusalFile)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"MYRUNNER_RUNNER_DIR=" + runnerDir}
+	return vm
+}
+
+func (vm fakeVM) write(t *testing.T, path, body string, mode os.FileMode) {
+	t.Helper()
+	full := filepath.Join(vm.root, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (vm fakeVM) runJob(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	return runJobWith(t, []string{"MYRUNNER_ROOT=" + vm.root}, "ZW5jb2RlZC1qaXQ=", args...)
+}
+
+func TestRunJobAlwaysHooksTheTrustedTriggerGate(t *testing.T) {
+	vm := newFakeVM(t, "", gateHook, privateGateHook)
 	for _, tc := range []struct {
 		args []string
 		hook string
 	}{
-		{nil, "/usr/local/libexec/myrunner/job-started.sh"},
-		{[]string{"--private-repos-only"}, "/usr/local/libexec/myrunner/job-started-private-repos-only.sh"},
+		{nil, gateHook},
+		{[]string{"--private-repos-only"}, privateGateHook},
 	} {
-		code, out := runJobWith(t, env, "ZW5jb2RlZC1qaXQ=", tc.args...)
-		if code != 0 || strings.TrimSpace(out) != "hook="+tc.hook {
+		code, out := vm.runJob(t, tc.args...)
+		if code != 0 || strings.TrimSpace(out) != "runner started, hook="+vm.root+tc.hook {
 			t.Errorf("args %q: exit %d, %q; want the runner started with hook %s", tc.args, code, out, tc.hook)
 		}
+	}
+}
+
+func TestRunJobRefusesToStartTheRunnerWithoutAnExecutableGateHook(t *testing.T) {
+	notExecutable := newFakeVM(t, "")
+	notExecutable.write(t, gateHook, "#!/bin/sh\n", 0o644)
+	for name, tc := range map[string]struct {
+		vm   fakeVM
+		args []string
+	}{
+		"hook missing":         {newFakeVM(t, "", privateGateHook), nil},
+		"private hook missing": {newFakeVM(t, "", gateHook), []string{"--private-repos-only"}},
+		"hook not executable":  {notExecutable, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out := tc.vm.runJob(t, tc.args...)
+			if code == 0 || strings.Contains(out, "runner started") || !strings.Contains(out, "gate hook") {
+				t.Errorf("exit %d, %q; want a refusal to start without the gate hook", code, out)
+			}
+		})
+	}
+}
+
+func TestRunJobReportsTheGatesRefusalAfterTheRunnerIsKilled(t *testing.T) {
+	gateKillsTheRunner := "printf 'refused push to refs/heads/gate-demo\\n' > \"$MYRUNNER_ROOT/run/myrunner/trigger-refused\"\nkill -9 $$\n"
+	vm := newFakeVM(t, gateKillsTheRunner, gateHook)
+	code, out := vm.runJob(t)
+	if code == 0 || !strings.Contains(out, "refused push to refs/heads/gate-demo") {
+		t.Errorf("exit %d, %q; want a non-zero exit naming the refusal", code, out)
+	}
+}
+
+func TestRunJobIgnoresARefusalLeftBeforeTheRunnerStarted(t *testing.T) {
+	vm := newFakeVM(t, "", gateHook)
+	vm.write(t, refusalFile, "refused something long ago\n", 0o644)
+	if code, out := vm.runJob(t); code != 0 || strings.Contains(out, "refused") {
+		t.Errorf("exit %d, %q; want the runner's clean exit", code, out)
+	}
+}
+
+func TestRunJobPassesOnTheRunnersExitCode(t *testing.T) {
+	vm := newFakeVM(t, "exit 7\n", gateHook)
+	if code, out := vm.runJob(t); code != 7 {
+		t.Errorf("exit %d, %q; want the runner's 7", code, out)
 	}
 }
