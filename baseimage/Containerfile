@@ -79,7 +79,8 @@ RUN printf '%s\n' \
     '{proxies: {default: {httpProxy: $proxy, httpsProxy: $proxy, noProxy: $no}}}' > /root/.docker/config.json
 
 ENV http_proxy=${EGRESS_PROXY} https_proxy=${EGRESS_PROXY} no_proxy=${NO_PROXY_HOSTS} \
-    HTTP_PROXY=${EGRESS_PROXY} HTTPS_PROXY=${EGRESS_PROXY} NO_PROXY=${NO_PROXY_HOSTS}
+    HTTP_PROXY=${EGRESS_PROXY} HTTPS_PROXY=${EGRESS_PROXY} NO_PROXY=${NO_PROXY_HOSTS} \
+    MYRUNNER_CONTAINER_EGRESS_PROXY=${CONTAINER_EGRESS_PROXY}
 
 COPY baseimage/vm-init /usr/local/sbin/myrunner-vm-init
 COPY baseimage/run-job /usr/local/sbin/myrunner-run-job

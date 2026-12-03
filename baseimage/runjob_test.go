@@ -147,6 +147,30 @@ func TestRunJobIgnoresARefusalLeftBeforeTheRunnerStarted(t *testing.T) {
 	}
 }
 
+func TestRunJobGivesTheRunnerAProxyThatDockerContainersCanReachWhenDockerIsEnabled(t *testing.T) {
+	const (
+		loopbackProxy  = "http://127.0.0.1:3128"
+		containerProxy = "http://172.17.0.1:3128"
+	)
+	proxyVars := []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"}
+	vm := newFakeVM(t, "env\n", gateHook)
+	for docker, want := range map[string]string{"enabled": containerProxy, "disabled": loopbackProxy} {
+		env := []string{"MYRUNNER_ROOT=" + vm.root, "MYRUNNER_DOCKER=" + docker, "MYRUNNER_CONTAINER_EGRESS_PROXY=" + containerProxy}
+		for _, name := range proxyVars {
+			env = append(env, name+"="+loopbackProxy)
+		}
+		code, out := runJobWith(t, env, "ZW5jb2RlZC1qaXQ=")
+		if code != 0 {
+			t.Fatalf("Docker %s: exit %d, %s", docker, code, out)
+		}
+		for _, name := range proxyVars {
+			if !strings.Contains(out, "\n"+name+"="+want+"\n") {
+				t.Errorf("Docker %s: the runner did not get %s=%s:\n%s", docker, name, want, out)
+			}
+		}
+	}
+}
+
 func TestRunJobPassesOnTheRunnersExitCode(t *testing.T) {
 	vm := newFakeVM(t, "exit 7\n", gateHook)
 	if code, out := vm.runJob(t); code != 7 {
