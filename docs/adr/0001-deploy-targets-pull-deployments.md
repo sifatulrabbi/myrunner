@@ -9,6 +9,7 @@ A **Job** ends by publishing an image to a registry and creating a GitHub **Depl
 
 ## Consequences
 
-- Each **Deploy target** runs a small agent that needs its own GitHub credential with read access to Deployments and write access to Deployment statuses.
+- Each **Deploy target** runs a small agent with its own GitHub App, which needs read and write access to repository Deployments; GitHub has no separate permission for Deployment statuses, so the agent's credential can also create Deployments.
+- Anyone who can create a **Deployment** chooses what it names, so a **Deploy agent** accepts only **Deployments** naming its app's configured image repository, and optionally only those from trusted creators and refs. Everything else is reported as failed without pulling.
 - Rollback is a new **Deployment** naming an older image, not a re-run of a **Job**.
 - The registry is configuration: GHCR, Docker Hub, or any OCI registry works without changing the flow.

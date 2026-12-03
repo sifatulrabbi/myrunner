@@ -10,33 +10,50 @@ The **Deploy agent** (`cmd/deploy-agent`) runs on a **Deploy target**. It polls 
 
 ### Deployment payload contract
 
-A **Deployment** names its image in the payload's `image` field: a full OCI reference from any registry, preferably pinned by digest.
+A **Deployment** names its image in the payload's `image` field: an OCI reference from any registry, with a tag or digest, preferably pinned by digest.
 
 ```json
 {"image": "ghcr.io/owner/app@sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"}
 ```
 
-`docker.io/owner/app:1.2.3`, `owner/app:1.2.3` and `registry.example.com:5000/team/app:v2` work the same way. A **Deployment** with a missing or malformed `image` is reported `failure` without touching the app. A workflow creates one with:
+`docker.io/owner/app:1.2.3`, `owner/app:1.2.3` and `registry.example.com:5000/team/app:v2` work the same way. The agent pulls nothing and reports `failure` when:
+
+- `image` is missing or malformed, has neither tag nor digest, or names a repository other than the app's `image_repository` (`owner/app`, `docker.io/owner/app` and `index.docker.io/owner/app` are the same repository, and `nginx` is `docker.io/library/nginx`)
+- the app sets `require_digest` and `image` has no digest
+- the app sets `allowed_creators` and the **Deployment**'s `creator.login` isn't one of them (a workflow's `GITHUB_TOKEN` creates them as `github-actions[bot]`)
+- the app sets `allowed_refs` and the **Deployment**'s `ref` isn't one of them; `ref` is compared exactly as the workflow passed it, so pass the branch name, not the commit SHA
+
+A workflow creates one with:
 
 ```sh
-gh api repos/OWNER/REPO/deployments -f ref="$GITHUB_SHA" -f environment=production \
+gh api repos/OWNER/REPO/deployments -f ref="$GITHUB_REF_NAME" -f environment=production \
   -F auto_merge=false -F 'required_contexts[]' -f 'payload[image]=ghcr.io/owner/app@sha256:...'
 ```
 
-The agent applies the newest **Deployment** for each app's environment that has no status yet (`queued` and `pending` count as none), so it never re-applies one it already reported, even after a restart. Catching up on older **Deployments** and marking superseded ones inactive is #12.
+The agent applies the newest **Deployment** for each app's environment that hasn't finished: no status yet, or `queued`, `pending` or `in_progress`. It never re-applies one that ended in `success` or `failure`, even after a restart. One left `in_progress` by an agent that was killed mid-deploy is applied again when the agent returns; applying the same image twice is harmless. On a clean shutdown (SIGINT or SIGTERM) mid-deploy, the agent still reports `failure`. Pull, compose apply and health check must finish within the app's `deploy_timeout` (default 10m).
+
+Status descriptions are public to anyone who can read the repo, so they carry only fixed phrases such as `pull failed, see Deploy agent log`. The full error, which can include docker or compose output, goes only to the agent's local log. Catching up on older **Deployments** and marking superseded ones inactive is #12.
 
 ### Compose contract for apps
 
 - `compose_dir` holds `compose.yaml` (or `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`) defining the service named in `service`. A `compose.override.yaml` next to it is still applied.
+- `name` and `service` may contain only letters, digits, `_`, `.` and `-`, and start with a letter or digit.
 - The agent never edits these files. For each **Deployment** it writes `<state_dir>/<app name>.compose.override.yaml`, which sets that service's `image` to the payload's image and adds `env_file` to its `env_file` list, then runs `docker compose --project-directory <compose_dir> -f <compose file> [-f <compose override>] -f <generated override> up --detach --no-deps --pull never <service>`.
 - The service's own `image:` is only what a manual `docker compose up` would run; the deployed image always comes from the **Deployment**.
 - The service must answer `health_check.url` with a 2xx once it's ready, within `health_check.timeout`.
+- `state_dir` is kept `0700` and the generated override `0600`, even if they already existed with looser modes.
 - Secrets stay in `env_file` on the **Deploy target**; they never pass through GitHub or a **Job**.
 
 ### Setup
 
 1. The **Deploy agent** uses its own GitHub App, separate from myrunner's. It needs only the repository permission **Deployments: read and write** (Deployment statuses are written through it) plus the mandatory **Metadata: read**, installed on the repos it deploys.
-2. Store the App's private key in the Keychain as one base64 line (`security -w` hex-encodes multi-line values): `security add-generic-password -s myrunner-deploy-agent -a <app id> -w "$(base64 -i app.private-key.pem)"`.
+2. Store the App's private key in the login Keychain as one base64 line (`security` hex-encodes multi-line values). Feed the command to `security -i` on stdin; `printf` is a shell builtin, so the key never appears in any process's arguments, where other processes could read it with `ps`:
+
+   ```sh
+   printf 'add-generic-password -U -s myrunner-deploy-agent -a %s -w %s\n' APP_ID "$(base64 -i app.private-key.pem)" | security -i
+   ```
+
+   Ending the command with a bare `-w` so `security` prompts instead doesn't work: the base64 key is over 2,000 characters and a macOS terminal accepts at most 1,024 on one input line. The Keychain keeps the key from other users on the **Deploy target**, not from other processes running as the same user. Delete the downloaded `.pem` afterwards.
 3. Copy [deploy-agent.example.yaml](deploy-agent.example.yaml), fill in `app_id`, `installation_id` and the apps, and run `go run ./cmd/deploy-agent -config deploy-agent.yaml`.
 
 ### Demo: deploy a hello image
@@ -51,7 +68,7 @@ The agent applies the newest **Deployment** for each app's environment that has 
    ```
 
    and an env file next to it containing `PODINFO_UI_MESSAGE=hello from the Deploy target`.
-2. Point an app in `deploy-agent.yaml` at a test repo the App is installed on: `environment: production`, `compose_dir` and `env_file` as absolute paths to the files above, `service: web`, `health_check.url: http://127.0.0.1:8080/healthz`. Start the agent.
+2. Point an app in `deploy-agent.yaml` at a test repo the App is installed on: `image_repository: ghcr.io/stefanprodan/podinfo`, `environment: production`, `compose_dir` and `env_file` as absolute paths to the files above, `service: web`, `health_check.url: http://127.0.0.1:8080/healthz`. Leave `allowed_creators` unset, since `gh` creates the **Deployment** as you, not `github-actions[bot]`. Start the agent.
 3. Create a **Deployment**:
 
    ```sh
