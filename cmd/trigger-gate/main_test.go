@@ -69,6 +69,9 @@ func TestTrustedJobContinues(t *testing.T) {
 }
 
 func TestRefusalOutsideARunnerJustFails(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Skip("inside GitHub Actions this test is itself under a Runner.Worker, which the refusing gate would kill")
+	}
 	cmd := exec.Command(build(t).gate)
 	cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=pull_request_target", "GITHUB_EVENT_PATH=/dev/null")
 	out, err := cmd.CombinedOutput()
