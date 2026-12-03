@@ -18,11 +18,16 @@ import (
 	"github.com/sifatulrabbi/myrunner/internal/vmruntime/applecontainer"
 )
 
-const version = "dev"
+var version = "dev"
 
 func main() {
 	configPath := flag.String("config", "myrunner.yaml", "path to the myrunner YAML config")
+	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *printVersion {
+		fmt.Println("myrunner", version)
+		return
+	}
 	if err := run(*configPath); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("myrunner stopped", "err", err)
 		os.Exit(1)
@@ -87,6 +92,6 @@ func run(configPath string) error {
 		}
 	}()
 
-	log.Info("myrunner started", "config", configPath, "scale_sets", len(cfg.ScaleSets))
+	log.Info("myrunner started", "version", version, "config", configPath, "scale_sets", len(cfg.ScaleSets))
 	return daemon.Run(ctx)
 }
