@@ -22,6 +22,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
     curl \
     git \
     jq \
+    procps \
     socat \
     docker.io \
     docker-cli \
