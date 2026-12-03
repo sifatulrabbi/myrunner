@@ -41,10 +41,35 @@ func ACL(allowlist []string) []byte {
 }
 
 type smokescreenConfig struct {
-	IP               string `yaml:"ip"`
-	Port             uint16 `yaml:"port"`
-	ACLFile          string `yaml:"acl_file"`
-	AllowMissingRole bool   `yaml:"allow_missing_role"`
+	IP               string   `yaml:"ip"`
+	Port             uint16   `yaml:"port"`
+	ACLFile          string   `yaml:"acl_file"`
+	AllowMissingRole bool     `yaml:"allow_missing_role"`
+	DenyRanges       []string `yaml:"deny_ranges"`
+}
+
+var nonPublicRanges = []string{
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"100.64.0.0/10",
+	"127.0.0.0/8",
+	"169.254.0.0/16",
+	"172.16.0.0/12",
+	"192.0.0.0/24",
+	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::/128",
+	"::1/128",
+	"64:ff9b::/96",
+	"64:ff9b:1::/48",
+	"2001::/32",
+	"2002::/16",
+	"fc00::/7",
+	"fec0::/10",
+	"fe80::/10",
+	"ff00::/8",
 }
 
 func SmokescreenConfig(listen, aclPath string) ([]byte, error) {
@@ -56,7 +81,7 @@ func SmokescreenConfig(listen, aclPath string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("port %q: %w", rawPort, err)
 	}
-	return yaml.Marshal(smokescreenConfig{IP: host, Port: uint16(port), ACLFile: aclPath, AllowMissingRole: true})
+	return yaml.Marshal(smokescreenConfig{IP: host, Port: uint16(port), ACLFile: aclPath, AllowMissingRole: true, DenyRanges: nonPublicRanges})
 }
 
 type Config struct {
@@ -65,6 +90,7 @@ type Config struct {
 	Dir         string
 	Allowlist   []string
 	Logs        io.Writer
+	Refused     func(source, destination, reason string)
 }
 
 type Proxy struct {
@@ -96,14 +122,16 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		return nil, err
 	}
 	cmd := exec.Command(cfg.Smokescreen, "--config-file", configPath)
-	cmd.Stdout = cfg.Logs
-	cmd.Stderr = cfg.Logs
+	decisions := &decisionLog{logs: cfg.Logs, refused: cfg.Refused}
+	cmd.Stdout = decisions
+	cmd.Stderr = decisions
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start smokescreen: %w", err)
 	}
 	p := &Proxy{cmd: cmd, exited: make(chan struct{})}
 	go func() {
 		p.exitErr = cmd.Wait()
+		decisions.flush()
 		close(p.exited)
 	}()
 	if err := p.waitUntilListening(ctx, cfg.Listen); err != nil {
