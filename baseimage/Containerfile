@@ -49,6 +49,22 @@ RUN apt-get update \
  && tar -xzf /tmp/actions-runner.tar.gz -C /opt/actions-runner \
  && rm /tmp/actions-runner.tar.gz
 
+ARG EGRESS_PROXY=http://127.0.0.1:3128
+ARG NO_PROXY_HOSTS=localhost,127.0.0.1,::1
+
+RUN printf '%s\n' \
+    "http_proxy=${EGRESS_PROXY}" "https_proxy=${EGRESS_PROXY}" "no_proxy=${NO_PROXY_HOSTS}" \
+    "HTTP_PROXY=${EGRESS_PROXY}" "HTTPS_PROXY=${EGRESS_PROXY}" "NO_PROXY=${NO_PROXY_HOSTS}" \
+    >> /etc/environment \
+ && printf '%s\n' \
+    "Acquire::http::Proxy \"${EGRESS_PROXY}\";" \
+    "Acquire::https::Proxy \"${EGRESS_PROXY}\";" \
+    > /etc/apt/apt.conf.d/80myrunner-egress-proxy \
+ && git config --system http.proxy "${EGRESS_PROXY}"
+
+ENV http_proxy=${EGRESS_PROXY} https_proxy=${EGRESS_PROXY} no_proxy=${NO_PROXY_HOSTS} \
+    HTTP_PROXY=${EGRESS_PROXY} HTTPS_PROXY=${EGRESS_PROXY} NO_PROXY=${NO_PROXY_HOSTS}
+
 COPY vm-init /usr/local/sbin/myrunner-vm-init
 COPY run-job /usr/local/sbin/myrunner-run-job
 
