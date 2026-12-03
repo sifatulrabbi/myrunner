@@ -1,0 +1,315 @@
+package deployagent_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sifatulrabbi/myrunner/internal/deployagent"
+)
+
+type fakeGitHub struct {
+	deployments map[string][]deployagent.Deployment
+	statuses    map[int64][]deployagent.Status
+}
+
+func newFakeGitHub() *fakeGitHub {
+	return &fakeGitHub{deployments: map[string][]deployagent.Deployment{}, statuses: map[int64][]deployagent.Status{}}
+}
+
+func (f *fakeGitHub) create(repo string, d deployagent.Deployment) {
+	f.deployments[repo] = append(f.deployments[repo], d)
+}
+
+func (f *fakeGitHub) ListDeployments(_ context.Context, repo, environment string) ([]deployagent.Deployment, error) {
+	var out []deployagent.Deployment
+	for _, d := range f.deployments[repo] {
+		if d.Environment == environment {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeGitHub) LatestState(_ context.Context, _ string, id int64) (deployagent.State, error) {
+	s := f.statuses[id]
+	if len(s) == 0 {
+		return "", nil
+	}
+	return s[len(s)-1].State, nil
+}
+
+func (f *fakeGitHub) CreateStatus(_ context.Context, _ string, id int64, status deployagent.Status) error {
+	f.statuses[id] = append(f.statuses[id], status)
+	return nil
+}
+
+func (f *fakeGitHub) states(id int64) []deployagent.State {
+	var out []deployagent.State
+	for _, s := range f.statuses[id] {
+		out = append(out, s.State)
+	}
+	return out
+}
+
+type fakeRuntime struct {
+	pulled     []string
+	applied    []string
+	probes     int
+	pullErr    error
+	applyErr   error
+	healthyAt  int
+	appliedFor []deployagent.App
+}
+
+func (f *fakeRuntime) Pull(_ context.Context, image string) error {
+	if f.pullErr != nil {
+		return f.pullErr
+	}
+	f.pulled = append(f.pulled, image)
+	return nil
+}
+
+func (f *fakeRuntime) Apply(_ context.Context, app deployagent.App, image string) error {
+	if f.applyErr != nil {
+		return f.applyErr
+	}
+	f.applied = append(f.applied, image)
+	f.appliedFor = append(f.appliedFor, app)
+	return nil
+}
+
+func (f *fakeRuntime) Probe(_ context.Context, _ string) error {
+	f.probes++
+	if f.healthyAt > 0 && f.probes >= f.healthyAt {
+		return nil
+	}
+	return errors.New("connection refused")
+}
+
+type fakeClock struct{ now time.Time }
+
+func (c *fakeClock) Now() time.Time { return c.now }
+
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.now = c.now.Add(d)
+	return ctx.Err()
+}
+
+const repo = "sifatulrabbi/hello"
+
+func helloApp() deployagent.App {
+	return deployagent.App{
+		Name:         "hello",
+		Repo:         repo,
+		Environment:  "production",
+		ComposeDir:   "/srv/hello",
+		Service:      "web",
+		EnvFile:      "/srv/hello/.env",
+		PollInterval: 30 * time.Second,
+		HealthCheck:  deployagent.HealthCheck{URL: "http://127.0.0.1:8080/healthz", Timeout: 10 * time.Second, Interval: time.Second},
+	}
+}
+
+func newAgent(gh *fakeGitHub, rt *fakeRuntime, apps ...deployagent.App) *deployagent.Agent {
+	return deployagent.New(apps, gh, rt, &fakeClock{now: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}, nil)
+}
+
+func TestAppliesNewDeploymentAndReportsSuccess(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "ghcr.io/sifatulrabbi/hello@sha256:" + sha})
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	want := "ghcr.io/sifatulrabbi/hello@sha256:" + sha
+	if !slices.Equal(rt.pulled, []string{want}) || !slices.Equal(rt.applied, []string{want}) {
+		t.Fatalf("pulled %v applied %v, want %s", rt.pulled, rt.applied, want)
+	}
+	if rt.appliedFor[0].ComposeDir != "/srv/hello" || rt.appliedFor[0].Service != "web" {
+		t.Fatalf("applied to %+v", rt.appliedFor[0])
+	}
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Success}) {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+const sha = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+
+func TestReportsFailure(t *testing.T) {
+	cases := map[string]*fakeRuntime{
+		"pull fails":          {pullErr: errors.New("manifest unknown"), healthyAt: 1},
+		"compose apply fails": {applyErr: errors.New("service web not found"), healthyAt: 1},
+		"health check fails":  {},
+	}
+	for name, rt := range cases {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub()
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+
+			newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+			if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Failure}) {
+				t.Fatalf("statuses %v", got)
+			}
+		})
+	}
+}
+
+func TestHealthCheckRetriesUntilHealthyWithinTimeout(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 5}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.InProgress, deployagent.Success}) {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestHealthCheckGivesUpAtTimeout(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if rt.probes > 11 {
+		t.Fatalf("probed %d times within a 10s timeout at 1s interval", rt.probes)
+	}
+	if got := gh.states(7); got[len(got)-1] != deployagent.Failure {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestIgnoresDeploymentsForOtherEnvironments(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "staging", Image: "sifatulrabbi/hello:1.0.0"})
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if len(rt.pulled) != 0 || len(gh.statuses[7]) != 0 {
+		t.Fatalf("pulled %v, statuses %v", rt.pulled, gh.statuses[7])
+	}
+}
+
+func TestImageReferenceIsRegistryAgnostic(t *testing.T) {
+	for _, image := range []string{
+		"sifatulrabbi/hello:1.0.0",
+		"docker.io/library/nginx:1.27",
+		"nginx",
+		"ghcr.io/sifatulrabbi/hello:main",
+		"ghcr.io/dahuki-labs/sifatul-api@sha256:" + sha,
+		"registry.example.com:5000/team/app:v2",
+	} {
+		t.Run(image, func(t *testing.T) {
+			gh := newFakeGitHub()
+			rt := &fakeRuntime{healthyAt: 1}
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: image})
+
+			newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+			if !slices.Equal(rt.applied, []string{image}) {
+				t.Fatalf("applied %v", rt.applied)
+			}
+		})
+	}
+}
+
+func TestRejectsDeploymentWithoutAUsableImage(t *testing.T) {
+	for _, image := range []string{"", "--privileged", "hello world", "Hello:1"} {
+		t.Run(image, func(t *testing.T) {
+			gh := newFakeGitHub()
+			rt := &fakeRuntime{healthyAt: 1}
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: image})
+
+			newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+			if len(rt.pulled) != 0 {
+				t.Fatalf("pulled %v", rt.pulled)
+			}
+			if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.Failure}) {
+				t.Fatalf("statuses %v", got)
+			}
+		})
+	}
+}
+
+func TestDoesNotReapplyAnAppliedDeployment(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	agent := newAgent(gh, rt, helloApp())
+
+	agent.Poll(context.Background())
+	agent.Poll(context.Background())
+
+	if len(rt.applied) != 1 || len(gh.statuses[7]) != 2 {
+		t.Fatalf("applied %v, statuses %v", rt.applied, gh.states(7))
+	}
+}
+
+func TestDoesNotReapplyADeploymentAPreviousAgentRunAlreadyReported(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	newAgent(gh, &fakeRuntime{healthyAt: 1}, helloApp()).Poll(context.Background())
+
+	newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+	if len(rt.applied) != 0 {
+		t.Fatalf("restarted agent re-applied %v", rt.applied)
+	}
+}
+
+func TestAppliesTheNextDeploymentAfterAnAppliedOne(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	agent := newAgent(gh, rt, helloApp())
+	agent.Poll(context.Background())
+
+	gh.create(repo, deployagent.Deployment{ID: 9, Environment: "production", Image: "sifatulrabbi/hello:1.1.0"})
+	agent.Poll(context.Background())
+
+	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.0.0", "sifatulrabbi/hello:1.1.0"}) {
+		t.Fatalf("applied %v", rt.applied)
+	}
+}
+
+func TestRunPollsOnEachAppsInterval(t *testing.T) {
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	clock := &fakeClock{now: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
+	ctx, cancel := context.WithCancel(context.Background())
+	polls := 0
+	agent := deployagent.New([]deployagent.App{helloApp()}, &countingGitHub{fakeGitHub: gh, onList: func() {
+		polls++
+		if polls == 2 {
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+		}
+		if polls == 4 {
+			cancel()
+		}
+	}}, rt, clock, nil)
+
+	agent.Run(ctx)
+
+	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.0.0"}) {
+		t.Fatalf("applied %v", rt.applied)
+	}
+}
+
+type countingGitHub struct {
+	*fakeGitHub
+	onList func()
+}
+
+func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
+	c.onList()
+	return c.fakeGitHub.ListDeployments(ctx, repo, environment)
+}

@@ -1,0 +1,212 @@
+package deployagent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+type State string
+
+const (
+	InProgress State = "in_progress"
+	Success    State = "success"
+	Failure    State = "failure"
+	queued     State = "queued"
+	pending    State = "pending"
+)
+
+type Deployment struct {
+	ID          int64
+	Environment string
+	Image       string
+}
+
+type Status struct {
+	State       State
+	Description string
+}
+
+type HealthCheck struct {
+	URL      string        `yaml:"url"`
+	Timeout  time.Duration `yaml:"timeout"`
+	Interval time.Duration `yaml:"interval"`
+}
+
+type App struct {
+	Name         string        `yaml:"name"`
+	Repo         string        `yaml:"repo"`
+	Environment  string        `yaml:"environment"`
+	ComposeDir   string        `yaml:"compose_dir"`
+	Service      string        `yaml:"service"`
+	EnvFile      string        `yaml:"env_file"`
+	PollInterval time.Duration `yaml:"poll_interval"`
+	HealthCheck  HealthCheck   `yaml:"health_check"`
+}
+
+type Deployments interface {
+	ListDeployments(ctx context.Context, repo, environment string) ([]Deployment, error)
+	LatestState(ctx context.Context, repo string, deploymentID int64) (State, error)
+	CreateStatus(ctx context.Context, repo string, deploymentID int64, status Status) error
+}
+
+type AppRuntime interface {
+	Pull(ctx context.Context, image string) error
+	Apply(ctx context.Context, app App, image string) error
+	Probe(ctx context.Context, url string) error
+}
+
+type Clock interface {
+	Now() time.Time
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+type Agent struct {
+	apps        []App
+	deployments Deployments
+	runtime     AppRuntime
+	clock       Clock
+	log         *slog.Logger
+	handled     map[string]int64
+}
+
+func New(apps []App, deployments Deployments, runtime AppRuntime, clock Clock, log *slog.Logger) *Agent {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Agent{apps: apps, deployments: deployments, runtime: runtime, clock: clock, log: log, handled: map[string]int64{}}
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+	due := make([]time.Time, len(a.apps))
+	for ctx.Err() == nil {
+		now := a.clock.Now()
+		next := time.Time{}
+		for i, app := range a.apps {
+			if !now.Before(due[i]) {
+				a.poll(ctx, app)
+				due[i] = a.clock.Now().Add(app.PollInterval)
+			}
+			if next.IsZero() || due[i].Before(next) {
+				next = due[i]
+			}
+		}
+		if err := a.clock.Sleep(ctx, next.Sub(a.clock.Now())); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (a *Agent) Poll(ctx context.Context) {
+	for _, app := range a.apps {
+		a.poll(ctx, app)
+	}
+}
+
+func (a *Agent) poll(ctx context.Context, app App) {
+	log := a.log.With("app", app.Name, "repo", app.Repo, "environment", app.Environment)
+	list, err := a.deployments.ListDeployments(ctx, app.Repo, app.Environment)
+	if err != nil {
+		log.Error("list deployments", "err", err)
+		return
+	}
+	newest, ok := newestOf(list)
+	if !ok || a.handled[app.Name] == newest.ID {
+		return
+	}
+	state, err := a.deployments.LatestState(ctx, app.Repo, newest.ID)
+	if err != nil {
+		log.Error("read deployment status", "deployment", newest.ID, "err", err)
+		return
+	}
+	a.handled[app.Name] = newest.ID
+	if alreadyReported(state) {
+		return
+	}
+	log = log.With("deployment", newest.ID, "image", newest.Image)
+	status := a.apply(ctx, app, newest, log)
+	a.report(ctx, app, newest.ID, status, log)
+}
+
+func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) Status {
+	if !validImage(d.Image) {
+		return Status{State: Failure, Description: fmt.Sprintf("payload.image %q is not a valid image reference", d.Image)}
+	}
+	log.Info("applying deployment")
+	a.report(ctx, app, d.ID, Status{State: InProgress, Description: "Deploy agent is applying " + d.Image}, log)
+	if err := a.runtime.Pull(ctx, d.Image); err != nil {
+		return Status{State: Failure, Description: "pull failed: " + err.Error()}
+	}
+	if err := a.runtime.Apply(ctx, app, d.Image); err != nil {
+		return Status{State: Failure, Description: "compose apply failed: " + err.Error()}
+	}
+	if err := a.waitHealthy(ctx, app.HealthCheck); err != nil {
+		return Status{State: Failure, Description: "health check failed: " + err.Error()}
+	}
+	return Status{State: Success, Description: "Running " + d.Image}
+}
+
+func (a *Agent) waitHealthy(ctx context.Context, hc HealthCheck) error {
+	deadline := a.clock.Now().Add(hc.Timeout)
+	for {
+		err := a.runtime.Probe(ctx, hc.URL)
+		if err == nil {
+			return nil
+		}
+		if !a.clock.Now().Add(hc.Interval).Before(deadline) {
+			return fmt.Errorf("%s not healthy after %s: %w", hc.URL, hc.Timeout, err)
+		}
+		if sleepErr := a.clock.Sleep(ctx, hc.Interval); sleepErr != nil {
+			return sleepErr
+		}
+	}
+}
+
+func (a *Agent) report(ctx context.Context, app App, id int64, status Status, log *slog.Logger) {
+	status.Description = truncate(status.Description, 140)
+	if err := a.deployments.CreateStatus(ctx, app.Repo, id, status); err != nil {
+		log.Error("create deployment status", "state", status.State, "err", err)
+		return
+	}
+	log.Info("reported deployment status", "state", status.State, "description", status.Description)
+}
+
+func newestOf(list []Deployment) (Deployment, bool) {
+	var newest Deployment
+	found := false
+	for _, d := range list {
+		if !found || d.ID > newest.ID {
+			newest, found = d, true
+		}
+	}
+	return newest, found
+}
+
+func alreadyReported(s State) bool {
+	return s != "" && s != queued && s != pending
+}
+
+func truncate(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max-1]) + "…"
+}
+
+type SystemClock struct{}
+
+func (SystemClock) Now() time.Time { return time.Now() }
+
+func (SystemClock) Sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

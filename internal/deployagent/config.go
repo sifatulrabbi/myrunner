@@ -1,0 +1,110 @@
+package deployagent
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type GitHubConfig struct {
+	AppID           string `yaml:"app_id"`
+	InstallationID  int64  `yaml:"installation_id"`
+	KeychainService string `yaml:"keychain_service"`
+	APIURL          string `yaml:"api_url"`
+}
+
+type Config struct {
+	GitHub   GitHubConfig `yaml:"github"`
+	StateDir string       `yaml:"state_dir"`
+	Apps     []App        `yaml:"apps"`
+}
+
+func LoadConfig(path string) (Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if cfg.GitHub.APIURL == "" {
+		cfg.GitHub.APIURL = "https://api.github.com"
+	}
+	if cfg.GitHub.KeychainService == "" {
+		cfg.GitHub.KeychainService = "myrunner-deploy-agent"
+	}
+	for i := range cfg.Apps {
+		app := &cfg.Apps[i]
+		if app.Name == "" {
+			app.Name = app.Repo[strings.LastIndex(app.Repo, "/")+1:]
+		}
+		app.PollInterval = orDefault(app.PollInterval, 30*time.Second)
+		app.HealthCheck.Timeout = orDefault(app.HealthCheck.Timeout, 60*time.Second)
+		app.HealthCheck.Interval = orDefault(app.HealthCheck.Interval, 2*time.Second)
+	}
+	if err := validate(cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func validate(cfg Config) error {
+	var errs []error
+	fail := func(field, msg string) { errs = append(errs, fmt.Errorf("%s: %s", field, msg)) }
+	if cfg.GitHub.AppID == "" {
+		fail("github.app_id", "required")
+	}
+	if cfg.GitHub.InstallationID <= 0 {
+		fail("github.installation_id", "required")
+	}
+	if !filepath.IsAbs(cfg.StateDir) {
+		fail("state_dir", "must be an absolute path")
+	}
+	if len(cfg.Apps) == 0 {
+		fail("apps", "at least one app is required")
+	}
+	names := map[string]bool{}
+	for i, app := range cfg.Apps {
+		field := func(name string) string { return fmt.Sprintf("apps[%d].%s", i, name) }
+		if owner, name, ok := strings.Cut(app.Repo, "/"); !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			fail(field("repo"), "must be owner/name")
+		}
+		if app.Environment == "" {
+			fail(field("environment"), "required")
+		}
+		if !filepath.IsAbs(app.ComposeDir) {
+			fail(field("compose_dir"), "must be an absolute path")
+		}
+		if app.Service == "" {
+			fail(field("service"), "required")
+		}
+		if !filepath.IsAbs(app.EnvFile) {
+			fail(field("env_file"), "must be an absolute path")
+		}
+		if u, err := url.Parse(app.HealthCheck.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			fail(field("health_check.url"), "must be an http(s) URL")
+		}
+		if names[app.Name] {
+			fail(field("name"), fmt.Sprintf("%q is used by another app", app.Name))
+		}
+		names[app.Name] = true
+	}
+	return errors.Join(errs...)
+}
+
+func orDefault(d, fallback time.Duration) time.Duration {
+	if d <= 0 {
+		return fallback
+	}
+	return d
+}

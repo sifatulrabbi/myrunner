@@ -1,0 +1,51 @@
+# Deploy agent config. Copy to the Deploy target, e.g.
+# ~/Library/Application Support/myrunner/deploy-agent.yaml, and run:
+#   deploy-agent -config "<that path>"
+# The agent refuses to start on an invalid file and names the bad field.
+
+github:
+  # The Deploy agent's own GitHub App (not myrunner's). Needs repository
+  # permissions "Deployments: read and write" (Deployment statuses are written
+  # through it) and "Metadata: read". Nothing else.
+  app_id: "1234567"
+  # Installation of that App on the account or org that owns the repos below.
+  # Shown in the installation's settings URL: .../installations/<id>.
+  installation_id: 89012345
+  # macOS Keychain generic password holding the App's private key:
+  # service = this value, account = app_id, password = the PEM file
+  # base64-encoded as one line. Store it with:
+  #   security add-generic-password -s myrunner-deploy-agent -a 1234567 -w "$(base64 -i key.pem)"
+  # Optional, default myrunner-deploy-agent.
+  keychain_service: myrunner-deploy-agent
+  # Optional, default https://api.github.com. Change only for GitHub Enterprise.
+  api_url: https://api.github.com
+
+# Absolute path where the agent writes its own files, such as the generated
+# compose override for each app. The agent never edits your compose files.
+state_dir: /Users/sifatul/Library/Application Support/myrunner/deploy-agent
+
+# One entry per app this Deploy target runs.
+apps:
+    # Optional; defaults to the repo name. Must be unique across apps.
+  - name: hello
+    # owner/name of the GitHub repo whose Deployments this app follows.
+    repo: sifatulrabbi/hello
+    # Only Deployments created for this environment are applied.
+    environment: production
+    # Absolute path of the directory holding the app's compose file
+    # (compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml).
+    compose_dir: /Users/sifatul/apps/hello
+    # The compose service whose image each Deployment replaces.
+    service: web
+    # Absolute path of the env file with the app's secrets. It stays on the
+    # Deploy target and is loaded into the service's environment.
+    env_file: /Users/sifatul/apps/hello/.env
+    # How often to ask GitHub for new Deployments. Optional, default 30s.
+    poll_interval: 30s
+    health_check:
+      # Polled after compose restarts the service; any 2xx response means healthy.
+      url: http://127.0.0.1:8080/
+      # Give up and report failure after this long. Optional, default 60s.
+      timeout: 60s
+      # Wait between attempts. Optional, default 2s.
+      interval: 2s
