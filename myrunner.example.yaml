@@ -38,7 +38,8 @@ scale_sets:
     # repos use it.
     # runner_group: Default
     # Whether the VM starts a Docker daemon for each Job. Optional, default
-    # false.
+    # false. Image pulls, containers and docker build all go through the
+    # egress proxy, so registries must be on the allowlist below.
     docker: false
     # The fallback if the Trusted trigger gate is ever shown to be
     # bypassable: when true, every Job from a public repository fails before
@@ -104,9 +105,12 @@ egress:
     # Go modules through the Go module proxy and checksum database.
     - proxy.golang.org
     - sum.golang.org
-    # Docker Hub.
+    # Docker Hub. Image layers come from production.cloudfront.docker.com,
+    # the pull/push host on Docker's own allowlist
+    # (https://docs.docker.com/desktop/setup/allow-list/).
     - registry-1.docker.io
     - auth.docker.io
+    - production.cloudfront.docker.com
     - production.cloudflare.docker.com
 
 # Absolute path where myrunner keeps its own files (generated proxy config and ACL, each

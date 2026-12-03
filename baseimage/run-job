@@ -22,6 +22,10 @@ if [ ! -f "$job_started_hook" ] || [ ! -x "$job_started_hook" ]; then
 fi
 mkdir -p "${refusal%/*}"
 rm -f "$refusal"
+if [ "${MYRUNNER_DOCKER:-disabled}" = enabled ]; then
+  container_proxy=${MYRUNNER_CONTAINER_EGRESS_PROXY:?the Docker bridge address of the egress relay is not set}
+  export http_proxy="$container_proxy" https_proxy="$container_proxy" HTTP_PROXY="$container_proxy" HTTPS_PROXY="$container_proxy"
+fi
 export RUNNER_ALLOW_RUNASROOT=1
 export ACTIONS_RUNNER_HOOK_JOB_STARTED="$job_started_hook"
 status=0

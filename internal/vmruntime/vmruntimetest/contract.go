@@ -21,6 +21,7 @@ const (
 	createTimeout     = 5 * time.Minute
 	reclaimSlackBytes = 64 << 20
 	jobWriteBytes     = 512 << 20
+	containerImage    = "docker.io/library/alpine:3.22"
 )
 
 func RunContract(t *testing.T, rt vmruntime.Runtime) {
@@ -69,6 +70,44 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		out := mustRun(t, rt, vm, "docker", "run", "--rm", "hello-world")
 		if !strings.Contains(out, "Hello from Docker!") {
 			t.Errorf("docker run hello-world printed %q", out)
+		}
+	})
+
+	t.Run("Docker containers reach only the host egress endpoint", func(t *testing.T) {
+		vm := createVM(t, rt, true, egress)
+		mustRun(t, rt, vm, "docker", "pull", containerImage)
+		mustRun(t, rt, vm, "docker", "network", "create", "job-network")
+		targets := unreachableTargets(t)
+
+		for _, network := range []string{"bridge", "job-network"} {
+			path := fmt.Sprintf("/%s/run-on-%s", vm.Name, network)
+			got := mustRun(t, rt, vm, "docker", "run", "--rm", "--network", network, containerImage, "wget", "-qO-", "-T", "5", "http://egress.invalid"+path)
+			if strings.TrimSpace(got) != egress.marker {
+				t.Errorf("a container on %s got %q from its default proxy, want the host egress endpoint's %q", network, got, egress.marker)
+			}
+			if dialer := egress.dialerOf(path); dialer != vm.Name {
+				t.Errorf("a container on %s reached the host through a dial by %q, want one by the VM's DialEgress", network, dialer)
+			}
+
+			for _, target := range targets {
+				res := run(t, rt, vm, "docker", "run", "--rm", "--network", network, containerImage, "wget", "-Y", "off", "-q", "-O", "/dev/null", "-T", "5", "--no-check-certificate", target)
+				if res.ExitCode == 0 {
+					t.Errorf("%s is reachable from a container on %s without the proxy", target, network)
+				}
+			}
+		}
+	})
+
+	t.Run("docker build reaches the host egress endpoint", func(t *testing.T) {
+		vm := createVM(t, rt, true, egress)
+		path := "/" + vm.Name + "/build"
+		dockerfile := fmt.Sprintf("FROM %s\nRUN wget -qO- -T 5 http://egress.invalid%s\n", containerImage, path)
+		res, err := rt.Run(context.Background(), vm, strings.NewReader(dockerfile), "docker", "build", "--no-cache", "--progress", "plain", "-t", "egress-check", "-")
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("docker build exited %d, err %v: %s", res.ExitCode, err, res.Output)
+		}
+		if dialer := egress.dialerOf(path); dialer != vm.Name {
+			t.Errorf("the build's RUN step reached the host through a dial by %q, want one by the VM's DialEgress", dialer)
 		}
 	})
 

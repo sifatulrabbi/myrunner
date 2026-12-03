@@ -35,6 +35,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
     socat \
     docker.io \
     docker-cli \
+    docker-buildx \
     iptables \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
@@ -60,6 +61,8 @@ RUN apt-get update \
 
 ARG EGRESS_PROXY=http://127.0.0.1:3128
 ARG NO_PROXY_HOSTS=localhost,127.0.0.1,::1
+ARG DOCKER_BRIDGE_GATEWAY=172.17.0.1
+ARG CONTAINER_EGRESS_PROXY=http://${DOCKER_BRIDGE_GATEWAY}:3128
 
 RUN printf '%s\n' \
     "http_proxy=${EGRESS_PROXY}" "https_proxy=${EGRESS_PROXY}" "no_proxy=${NO_PROXY_HOSTS}" \
@@ -69,10 +72,15 @@ RUN printf '%s\n' \
     "Acquire::http::Proxy \"${EGRESS_PROXY}\";" \
     "Acquire::https::Proxy \"${EGRESS_PROXY}\";" \
     > /etc/apt/apt.conf.d/80myrunner-egress-proxy \
- && git config --system http.proxy "${EGRESS_PROXY}"
+ && git config --system http.proxy "${EGRESS_PROXY}" \
+ && mkdir -p /etc/docker /root/.docker \
+ && jq -n --arg bip "${DOCKER_BRIDGE_GATEWAY}/16" '{bip: $bip}' > /etc/docker/daemon.json \
+ && jq -n --arg proxy "${CONTAINER_EGRESS_PROXY}" --arg no "${NO_PROXY_HOSTS}" \
+    '{proxies: {default: {httpProxy: $proxy, httpsProxy: $proxy, noProxy: $no}}}' > /root/.docker/config.json
 
 ENV http_proxy=${EGRESS_PROXY} https_proxy=${EGRESS_PROXY} no_proxy=${NO_PROXY_HOSTS} \
-    HTTP_PROXY=${EGRESS_PROXY} HTTPS_PROXY=${EGRESS_PROXY} NO_PROXY=${NO_PROXY_HOSTS}
+    HTTP_PROXY=${EGRESS_PROXY} HTTPS_PROXY=${EGRESS_PROXY} NO_PROXY=${NO_PROXY_HOSTS} \
+    MYRUNNER_CONTAINER_EGRESS_PROXY=${CONTAINER_EGRESS_PROXY}
 
 COPY baseimage/vm-init /usr/local/sbin/myrunner-vm-init
 COPY baseimage/run-job /usr/local/sbin/myrunner-run-job
