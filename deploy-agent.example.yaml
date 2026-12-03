@@ -1,0 +1,71 @@
+# Deploy agent config. Copy to the Deploy target, e.g.
+# ~/Library/Application Support/myrunner/deploy-agent.yaml, and run:
+#   deploy-agent -config "<that path>"
+# The agent refuses to start on an invalid file and names the bad field.
+
+github:
+  # The Deploy agent's own GitHub App (not myrunner's). Needs repository
+  # permissions "Deployments: read and write" (Deployment statuses are written
+  # through it) and "Metadata: read". Nothing else.
+  app_id: "1234567"
+  # Installation of that App on the account or org that owns the repos below.
+  # Shown in the installation's settings URL: .../installations/<id>.
+  installation_id: 89012345
+  # macOS Keychain generic password holding the App's private key:
+  # service = this value, account = app_id, password = the PEM file
+  # base64-encoded as one line. Store it without putting the key in any
+  # process's arguments (see README, Setup):
+  #   printf 'add-generic-password -U -s myrunner-deploy-agent -a %s -w %s\n' 1234567 "$(base64 -i key.pem)" | security -i
+  # Optional, default myrunner-deploy-agent.
+  keychain_service: myrunner-deploy-agent
+  # Optional, default https://api.github.com. Change only for GitHub Enterprise.
+  # Must be https; plain http is accepted only for localhost.
+  api_url: https://api.github.com
+
+# Absolute path where the agent writes its own files, such as the generated
+# compose override for each app. The agent never edits your compose files.
+state_dir: /Users/sifatul/Library/Application Support/myrunner/deploy-agent
+
+# One entry per app this Deploy target runs.
+apps:
+    # Optional; defaults to the repo name. Must be unique across apps and use
+    # only letters, digits, _ . and -.
+  - name: hello
+    # owner/name of the GitHub repo whose Deployments this app follows.
+    repo: sifatulrabbi/hello
+    # The only image repository this app runs. A Deployment whose
+    # payload.image names any other repository, or has no tag or digest, is
+    # reported failure without pulling. Docker Hub images may be written as
+    # owner/app or docker.io/owner/app.
+    image_repository: ghcr.io/sifatulrabbi/hello
+    # Accept only images pinned by digest (repo@sha256:...). Optional, default false.
+    require_digest: false
+    # Accept only Deployments created by these GitHub logins. A workflow's
+    # GITHUB_TOKEN creates them as github-actions[bot]. Optional, default any.
+    allowed_creators: ["github-actions[bot]"]
+    # Accept only Deployments created for these refs, exactly as the workflow
+    # passed them (e.g. ref=main, not a commit SHA). Optional, default any.
+    allowed_refs: [main]
+    # Only Deployments created for this environment are applied.
+    environment: production
+    # Absolute path of the directory holding the app's compose file
+    # (compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml).
+    compose_dir: /Users/sifatul/apps/hello
+    # The compose service whose image each Deployment replaces. Letters,
+    # digits, _ . and - only.
+    service: web
+    # Absolute path of the env file with the app's secrets. It stays on the
+    # Deploy target and is loaded into the service's environment.
+    env_file: /Users/sifatul/apps/hello/.env
+    # How often to ask GitHub for new Deployments. Optional, default 30s.
+    poll_interval: 30s
+    # Report failure if pull, compose apply and health check together take
+    # longer than this. Optional, default 10m.
+    deploy_timeout: 10m
+    health_check:
+      # Polled after compose restarts the service; any 2xx response means healthy.
+      url: http://127.0.0.1:8080/
+      # Give up and report failure after this long. Optional, default 60s.
+      timeout: 60s
+      # Wait between attempts. Optional, default 2s.
+      interval: 2s
