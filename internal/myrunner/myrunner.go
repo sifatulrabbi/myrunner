@@ -95,20 +95,25 @@ func LongestRunnerName(scaleSet string) string {
 }
 
 func (d *Daemon) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
+	slot := &jobSlot{}
+	var listeners sync.WaitGroup
 	for _, cfg := range d.cfg.ScaleSets {
 		p := &pool{
 			d:        d,
 			cfg:      cfg,
 			ctx:      ctx,
 			log:      d.log.With("scale_set", cfg.Name),
+			slot:     slot,
+			mu:       &slot.mu,
+			wg:       &slot.work,
 			runners:  map[string]*ephemeralRunner{},
 			queuedAt: map[string]time.Time{},
 		}
-		wg.Go(p.listen)
+		listeners.Go(p.listen)
 	}
 	<-ctx.Done()
-	wg.Wait()
+	listeners.Wait()
+	slot.close()
 	return ctx.Err()
 }
 
@@ -118,12 +123,13 @@ type pool struct {
 	ctx    context.Context
 	github ScaleSet
 	log    *slog.Logger
+	slot   *jobSlot
 
-	mu       sync.Mutex
+	mu       *sync.Mutex
 	desired  int
 	runners  map[string]*ephemeralRunner
 	queuedAt map[string]time.Time
-	wg       sync.WaitGroup
+	wg       *sync.WaitGroup
 }
 
 type ephemeralRunner struct {
@@ -138,7 +144,6 @@ type ephemeralRunner struct {
 }
 
 func (p *pool) listen() {
-	defer p.wg.Wait()
 	for {
 		err := p.listenOnce()
 		if p.ctx.Err() != nil {
@@ -181,16 +186,26 @@ func (p *pool) handle(_ context.Context, msg Message) error {
 		p.desired = min(msg.Statistics.TotalAssignedJobs, maxRunnersPerScaleSet)
 	}
 	p.stopIdleRunnersAbove(p.desired)
-	for len(p.runners) < p.desired {
-		runCtx, stop := context.WithCancel(p.ctx)
-		r := &ephemeralRunner{name: p.cfg.Name + "-" + randomSuffix(), jobEnded: make(chan struct{}), stop: stop}
-		p.runners[r.name] = r
-		p.wg.Go(func() {
-			defer stop()
-			p.run(runCtx, r)
-		})
+	if p.wantsRunner() {
+		p.slot.request(p)
+	} else {
+		p.slot.withdraw(p)
 	}
 	return nil
+}
+
+func (p *pool) wantsRunner() bool {
+	return len(p.runners) < p.desired
+}
+
+func (p *pool) startRunner() {
+	runCtx, stop := context.WithCancel(p.ctx)
+	r := &ephemeralRunner{name: p.cfg.Name + "-" + randomSuffix(), jobEnded: make(chan struct{}), stop: stop}
+	p.runners[r.name] = r
+	p.wg.Go(func() {
+		defer stop()
+		p.run(runCtx, r)
+	})
 }
 
 func (p *pool) stopIdleRunnersAbove(desired int) {
@@ -415,6 +430,9 @@ func (p *pool) forget(r *ephemeralRunner) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.runners, r.name)
+	if len(p.runners) == 0 {
+		p.slot.release(p)
+	}
 }
 
 func jobAttrs(job Job) []any {

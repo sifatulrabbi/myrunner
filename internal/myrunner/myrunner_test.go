@@ -486,6 +486,107 @@ func TestListenerThatFailsIsRestartedAfterABackoff(t *testing.T) {
 	h.expect("jit ")
 }
 
+func threeScaleSets() myrunner.Config {
+	cfg := canaryConfig()
+	cfg.ScaleSets = nil
+	for _, name := range []string{"set-a", "set-b", "set-c"} {
+		cfg.ScaleSets = append(cfg.ScaleSets, myrunner.ScaleSetConfig{Name: name, URL: "https://github.com/sifatulrabbi/" + name, InstallationID: 188713100})
+	}
+	return cfg
+}
+
+func (h *harness) demand(scaleSet string, jobs int) {
+	h.t.Helper()
+	h.deliver(scaleSet, myrunner.Message{Statistics: assigned(jobs)})
+	h.handled(scaleSet)
+}
+
+func (h *harness) handled(scaleSet string) {
+	h.t.Helper()
+	h.deliver(scaleSet, myrunner.Message{})
+}
+
+func (h *harness) expectRunnerFor(scaleSet string) string {
+	h.t.Helper()
+	return runnerFrom(h.expect("jit "+scaleSet+" ", "create ", "run ")[0])
+}
+
+func (h *harness) finishJob(scaleSet, runner string, stillAssigned int) {
+	h.t.Helper()
+	job := myrunner.Job{ID: runner + "-job", Repository: "sifatulrabbi/" + scaleSet, RunnerName: runner, Result: "succeeded"}
+	h.deliver(scaleSet, myrunner.Message{Statistics: assigned(stillAssigned), Started: []myrunner.Job{job}, Completed: []myrunner.Job{job}})
+	h.handled(scaleSet)
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+}
+
+func TestOnlyOneJobRunsAtATimeAcrossScaleSets(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+
+	h.demand("set-b", 1)
+	h.expectQuiet()
+
+	h.finishJob("set-a", a, 0)
+	h.expectRunnerFor("set-b")
+}
+
+func TestScaleSetsGetTheSlotInTheOrderTheirJobsWereAssigned(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-c", 1)
+	h.demand("set-b", 1)
+	h.expectQuiet()
+
+	h.finishJob("set-a", a, 0)
+	c := h.expectRunnerFor("set-c")
+	h.finishJob("set-c", c, 0)
+	h.expectRunnerFor("set-b")
+}
+
+func TestAScaleSetWithMoreQueuedJobsTakesTurnsWithAWaitingScaleSet(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 3)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.finishJob("set-a", a, 2)
+	b := h.expectRunnerFor("set-b")
+	h.deliver("set-a", myrunner.Message{})
+	h.expectQuiet()
+
+	h.finishJob("set-b", b, 0)
+	h.expectRunnerFor("set-a")
+}
+
+func TestJobCancelledWhileWaitingForTheSlotGivesUpItsTurn(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.demand("set-b", 0)
+	h.finishJob("set-a", a, 0)
+	h.expectQuiet()
+
+	h.demand("set-b", 1)
+	h.expectRunnerFor("set-b")
+}
+
+func TestShutdownDoesNotHandTheSlotToAWaitingScaleSet(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.cancel()
+
+	h.expect("destroy "+a, "remove-runner ")
+	h.expectQuiet()
+}
+
 type fakeGitHub struct {
 	events    chan string
 	scaleSets map[string]*fakeScaleSet
