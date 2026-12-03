@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -350,5 +351,27 @@ func TestReappliesADeploymentAPreviousAgentRunLeftInProgress(t *testing.T) {
 	}
 	if got := gh.states(7); got[len(got)-1] != deployagent.Success {
 		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestFailureDescriptionsNeverCarryRuntimeOutput(t *testing.T) {
+	leak := errors.New("DB_PASSWORD=SECRET in env_file is invalid")
+	cases := map[string]*fakeRuntime{
+		"pull fails":          {pullErr: leak},
+		"compose apply fails": {applyErr: leak},
+	}
+	for name, rt := range cases {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub()
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+
+			newAgent(gh, rt, helloApp()).Poll(context.Background())
+
+			for _, s := range gh.statuses[7] {
+				if strings.Contains(s.Description, "SECRET") {
+					t.Fatalf("description %q leaks runtime output", s.Description)
+				}
+			}
+		})
 	}
 }

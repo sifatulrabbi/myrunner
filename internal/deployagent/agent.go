@@ -132,20 +132,25 @@ func (a *Agent) poll(ctx context.Context, app App) {
 
 func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) Status {
 	if !validImage(d.Image) {
-		return Status{State: Failure, Description: fmt.Sprintf("payload.image %q is not a valid image reference", d.Image)}
+		return failed(log, "invalid payload.image", fmt.Errorf("payload.image %q is not a valid image reference", d.Image))
 	}
 	log.Info("applying deployment")
 	a.report(ctx, app, d.ID, Status{State: InProgress, Description: "Deploy agent is applying " + d.Image}, log)
 	if err := a.runtime.Pull(ctx, d.Image); err != nil {
-		return Status{State: Failure, Description: "pull failed: " + err.Error()}
+		return failed(log, "pull failed", err)
 	}
 	if err := a.runtime.Apply(ctx, app, d.Image); err != nil {
-		return Status{State: Failure, Description: "compose apply failed: " + err.Error()}
+		return failed(log, "compose apply failed", err)
 	}
 	if err := a.waitHealthy(ctx, app.HealthCheck); err != nil {
-		return Status{State: Failure, Description: "health check failed: " + err.Error()}
+		return failed(log, "health check failed", err)
 	}
 	return Status{State: Success, Description: "Running " + d.Image}
+}
+
+func failed(log *slog.Logger, phrase string, err error) Status {
+	log.Error(phrase, "err", err)
+	return Status{State: Failure, Description: phrase + ", see Deploy agent log"}
 }
 
 func (a *Agent) waitHealthy(ctx context.Context, hc HealthCheck) error {
