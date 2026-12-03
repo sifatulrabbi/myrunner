@@ -37,7 +37,7 @@ The agent applies the newest **Deployment** for each app's environment that has 
 
 1. The **Deploy agent** uses its own GitHub App, separate from myrunner's. It needs only the repository permission **Deployments: read and write** (Deployment statuses are written through it) plus the mandatory **Metadata: read**, installed on the repos it deploys.
 2. Store the App's private key in the Keychain as one base64 line (`security -w` hex-encodes multi-line values): `security add-generic-password -s myrunner-deploy-agent -a <app id> -w "$(base64 -i app.private-key.pem)"`.
-3. Copy [deploy-agent.example.yaml](deploy-agent.example.yaml), fill in `app_id`, `installation_id` and the apps, and run `go run ./cmd/deploy-agent -config deploy-agent.yaml`. `-once` polls every app once and exits.
+3. Copy [deploy-agent.example.yaml](deploy-agent.example.yaml), fill in `app_id`, `installation_id` and the apps, and run `go run ./cmd/deploy-agent -config deploy-agent.yaml`.
 
 ### Demo: deploy a hello image
 
