@@ -17,7 +17,7 @@ The steps above are for developing on the MacBook Pro. The Air runs only tagged 
 
 ### Releases
 
-Pushing a tag `v*` runs [.github/workflows/release.yml](.github/workflows/release.yml): `go vet` and `go test` on macOS, a darwin/arm64 build of `myrunner` (`myrunner -version` prints the tag) and of the pinned smokescreen, and the base image built from `baseimage/Containerfile` on a linux/arm64 runner and pushed to `ghcr.io/sifatulrabbi/myrunner-base:<tag>`. The GitHub Release carries the binaries, `myrunner.plist` (the LaunchAgent template from [deploy/](deploy)), `base-image.txt` (the image pinned by digest, also in the release notes) and `SHA256SUMS` over all of them. A tag with a `-` (`v1.0.0-rc.1`) is published as a pre-release. Every pull request runs the same workflow as a dry run: tests, binaries and image are built, nothing is pushed or released.
+Pushing a tag `v*` runs [.github/workflows/release.yml](.github/workflows/release.yml): `go vet` and `go test` on macOS, a darwin/arm64 build of `myrunner` (`myrunner -version` prints the tag), and the base image built from `baseimage/Containerfile` on a linux/arm64 runner and pushed to `ghcr.io/sifatulrabbi/myrunner-base:<tag>`. The GitHub Release carries the `myrunner` binary, `myrunner.plist` (the LaunchAgent template from [deploy/](deploy)), `base-image.txt` (the image pinned by digest, also in the release notes) and `SHA256SUMS` over all of them. A tag with a `-` (`v1.0.0-rc.1`) is published as a pre-release. Every pull request runs the same workflow as a dry run: tests, binaries and image are built, nothing is pushed or released.
 
 ### Install a release on a Runner host
 
@@ -33,14 +33,14 @@ Steps marked **[admin]** need an administrator password; steps marked **[secret]
    printf 'add-generic-password -U -s myrunner-github-app -a %s -w %s\n' APP_ID "$(base64 -i app.private-key.pem)" | security -i
    ```
 
-4. Write the config to `~/.config/myrunner/myrunner.yaml`, starting from [myrunner.example.yaml](myrunner.example.yaml). A release install needs `vm.image: myrunner-base:release` (the install script tags the release's base image with this name) and `egress.smokescreen: <home>/.local/bin/smokescreen` as an absolute path; the script refuses to install otherwise.
+4. Write the config to `~/.config/myrunner/myrunner.yaml`, starting from [myrunner.example.yaml](myrunner.example.yaml). A release install needs `vm.image: myrunner-base:release` (the install script tags the release's base image with this name); the script refuses to install otherwise.
 5. Install, or upgrade to a newer tag, with the same command:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/sifatulrabbi/myrunner/TAG/deploy/install.sh | sh -s -- TAG
    ```
 
-   [deploy/install.sh](deploy/install.sh) downloads the release, checks every asset against `SHA256SUMS`, pulls the base image by digest and tags it `myrunner-base:release`, stops the running myrunner if there is one (its VMs are destroyed; a Job in progress fails, so upgrade while idle), installs `myrunner` and `smokescreen` into `~/.local/bin`, writes the LaunchAgent and loads it. It needs no admin rights and never reads the Keychain. Only one base image is kept: the previous release's image loses its tag and myrunner prunes it. `MYRUNNER_CONFIG`, `MYRUNNER_BIN_DIR` and `MYRUNNER_LABEL` override the config path, install directory and LaunchAgent label.
+   [deploy/install.sh](deploy/install.sh) downloads the release, checks every asset against `SHA256SUMS`, pulls the base image by digest and tags it `myrunner-base:release`, stops the running myrunner if there is one (its VMs are destroyed; a Job in progress fails, so upgrade while idle), installs `myrunner` into `~/.local/bin`, writes the LaunchAgent and loads it. It needs no admin rights and never reads the Keychain. Only one base image is kept: the previous release's image loses its tag and myrunner prunes it. `MYRUNNER_CONFIG`, `MYRUNNER_BIN_DIR` and `MYRUNNER_LABEL` override the config path, install directory and LaunchAgent label.
 
 #### Verify
 
@@ -54,7 +54,7 @@ Steps marked **[admin]** need an administrator password; steps marked **[secret]
 
 ```sh
 launchctl bootout gui/$(id -u)/io.github.sifatulrabbi.myrunner
-rm ~/Library/LaunchAgents/io.github.sifatulrabbi.myrunner.plist ~/.local/bin/myrunner ~/.local/bin/smokescreen
+rm ~/Library/LaunchAgents/io.github.sifatulrabbi.myrunner.plist ~/.local/bin/myrunner
 container image delete myrunner-base:release
 rm -rf ~/Library/Logs/myrunner
 ```

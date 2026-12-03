@@ -48,12 +48,6 @@ done
 (cd "$tmp" && shasum -a 256 -c SHA256SUMS) || die "checksums do not match SHA256SUMS"
 for bin in $binaries; do chmod 0755 "$tmp/$bin"; done
 [ "$("$tmp/myrunner" -version)" = "myrunner $tag" ] || die "the downloaded myrunner is not $tag"
-case " $binaries " in
-*" smokescreen "*)
-	grep -Eq "^[[:space:]]*smokescreen:[[:space:]]*[\"']?${bin_dir}/smokescreen[\"']?[[:space:]]*(#.*)?$" "$config" ||
-		die "$config must set egress.smokescreen: $bin_dir/smokescreen, where this script installs it"
-	;;
-esac
 
 image=$(cat "$tmp/base-image.txt")
 case $image in

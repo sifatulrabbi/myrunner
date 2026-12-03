@@ -73,8 +73,6 @@ egress:
   listen: 127.0.0.1:4750
   # Absolute path to Stripe's smokescreen, installed with:
   #   go install github.com/stripe/smokescreen/v2@ba23929ad7c964bc5d198494e43431068991319d
-  # A release installed with deploy/install.sh puts it in ~/.local/bin;
-  # write that path out in full, e.g. /Users/sifatul/.local/bin/smokescreen.
   smokescreen: /Users/sifatul/go/bin/smokescreen
   # Host names a Job may reach, and the only part of the egress setup that is
   # configured: myrunner generates smokescreen's ACL from this list on every
