@@ -13,14 +13,17 @@ func (d *Daemon) cleanUpLeftovers(ctx context.Context) map[string][]string {
 	}
 	stale := map[string][]string{}
 	for _, vm := range leftovers {
+		scaleSet, ok := d.scaleSetOf(vm.Name)
+		if !ok {
+			d.log.Warn("leaving a VM of no configured scale set alone", "vm", vm.Name)
+			continue
+		}
 		if err := d.deps.VMs.Destroy(ctx, vm); err != nil {
 			d.log.Error("destroying a leftover VM failed", "vm", vm.Name, "err", err)
 			continue
 		}
 		d.log.Info("leftover VM destroyed", "vm", vm.Name)
-		if scaleSet, ok := d.scaleSetOf(vm.Name); ok {
-			stale[scaleSet] = append(stale[scaleSet], vm.Name)
-		}
+		stale[scaleSet] = append(stale[scaleSet], vm.Name)
 	}
 	d.prune(ctx)
 	return stale

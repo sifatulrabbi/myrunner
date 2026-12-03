@@ -635,12 +635,11 @@ func TestShutdownDoesNotHandTheSlotToAWaitingScaleSet(t *testing.T) {
 
 func TestStartupDestroysLeftoverVMsRemovesTheirRunnersAndPrunesBeforeListening(t *testing.T) {
 	h := start(t, canaryConfig(), func(h *harness) {
-		h.runtime.leaveOver("myrunner-canary-0a1b2c3d", "retired-set-deadbeef")
+		h.runtime.leaveOver("myrunner-canary-0a1b2c3d")
 	})
 
 	h.expect(
 		"destroy myrunner-canary-0a1b2c3d",
-		"destroy retired-set-deadbeef",
 		"remove-runner-named myrunner-canary-0a1b2c3d",
 		"listen myrunner-canary",
 	)
@@ -649,6 +648,18 @@ func TestStartupDestroysLeftoverVMsRemovesTheirRunnersAndPrunesBeforeListening(t
 		t.Errorf("pruned %d times before listening, want once", n)
 	}
 	h.logs.wait(t, "leftover VM destroyed")
+}
+
+func TestStartupLeavesVMsOfOtherScaleSetsAlone(t *testing.T) {
+	h := start(t, canaryConfig(), func(h *harness) {
+		h.runtime.leaveOver("myrunner-canary-docker-0a1b2c3d", "myrunner-canary-nodock", "retired-set-deadbeef")
+	})
+
+	h.expect("listen myrunner-canary")
+	h.expectQuiet()
+	if entry := h.logs.find(t, "leaving a VM of no configured scale set alone"); entry["vm"] != "myrunner-canary-docker-0a1b2c3d" {
+		t.Errorf("logged %v first, want the first unknown VM", entry)
+	}
 }
 
 func TestLeftoverVMThatCannotBeDestroyedKeepsItsRunnerRegistrationAndStartupGoesOn(t *testing.T) {

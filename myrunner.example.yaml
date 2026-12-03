@@ -114,9 +114,10 @@ egress:
 # volume holding the VM runtime's data (not du, which overstates VM disks).
 # Below min_free, a Job waits for a VM (it stays queued on GitHub and starts
 # once space is back), and a running Job's VM is destroyed, which fails the
-# Job. myrunner also destroys leftover VMs and their runner registrations at
-# startup, and prunes stopped VMs and dangling images at startup and after
-# every Job.
+# Job. At startup myrunner destroys leftover VMs named after one of the Scale
+# sets above and removes their runner registrations; it leaves other VMs
+# alone, so a second myrunner on the same host keeps its Jobs. It prunes
+# stopped VMs and dangling images at startup and after every Job.
 disk:
   # Free space the Job may not take, e.g. 30G or 512M. A VM writes at up to
   # about 4 GB/s on the MacBook Pro, so between two checks plus the few
