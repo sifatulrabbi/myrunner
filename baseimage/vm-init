@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+host_egress_socket=/run/myrunner/egress.sock
+egress_proxy=http://127.0.0.1:3128
+ready_marker=/run/myrunner/ready
+
+mkdir -p /run/myrunner
+socat TCP-LISTEN:3128,fork,reuseaddr UNIX-CONNECT:"$host_egress_socket" &
+
+if [ "${MYRUNNER_DOCKER:-disabled}" = enabled ]; then
+  umount /proc/sys
+  HTTP_PROXY=$egress_proxy HTTPS_PROXY=$egress_proxy NO_PROXY=localhost,127.0.0.1 \
+    dockerd >/var/log/dockerd.log 2>&1 &
+  until docker info >/dev/null 2>&1; do sleep 0.2; done
+fi
+
+touch "$ready_marker"
+exec sleep infinity
