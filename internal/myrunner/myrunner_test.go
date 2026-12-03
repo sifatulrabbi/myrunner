@@ -301,12 +301,27 @@ func TestIdleRunnerThatGitHubSaysIsBusyKeepsRunning(t *testing.T) {
 
 	h.deliver("myrunner-canary", cancelledBeforePickup())
 	h.expect("remove-runner ")
+	h.logs.wait(t, "idle runner picked up a job, keeping it")
 	h.expectQuiet()
 
 	job := canaryJob(runner)
 	job.Result = "succeeded"
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Started: []myrunner.Job{job}, Completed: []myrunner.Job{job}})
 	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+	h.expectQuiet()
+}
+
+func TestRunnerThatGitHubSaysIsBusyIsNotUnregisteredWhenItExitsBeforeItsJobIsReported(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
+	h.scaleSet("myrunner-canary").failRemove(fmt.Errorf("remove runner: %w", myrunner.ErrRunnerBusy))
+	h.deliver("myrunner-canary", cancelledBeforePickup())
+	h.expect("remove-runner ")
+	h.logs.wait(t, "idle runner picked up a job, keeping it")
+
+	h.runtime.exit(runner, 0, "")
+
 	h.expect("destroy " + runner)
 	h.expectQuiet()
 }
