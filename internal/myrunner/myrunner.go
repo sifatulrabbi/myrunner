@@ -96,7 +96,7 @@ func LongestRunnerName(scaleSet string) string {
 
 func (d *Daemon) Run(ctx context.Context) error {
 	slot := &jobSlot{}
-	var listeners sync.WaitGroup
+	var listeners, work sync.WaitGroup
 	for _, cfg := range d.cfg.ScaleSets {
 		p := &pool{
 			d:        d,
@@ -105,7 +105,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			log:      d.log.With("scale_set", cfg.Name),
 			slot:     slot,
 			mu:       &slot.mu,
-			wg:       &slot.work,
+			wg:       &work,
 			runners:  map[string]*ephemeralRunner{},
 			queuedAt: map[string]time.Time{},
 		}
@@ -113,7 +113,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	<-ctx.Done()
 	listeners.Wait()
-	slot.close()
+	work.Wait()
 	return ctx.Err()
 }
 
@@ -359,8 +359,8 @@ func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log 
 	if !p.destroy(vm, begin, r, log) {
 		return
 	}
-	p.forget(r)
 	p.deregisterIfUnused(r, log)
+	p.forget(r)
 }
 
 func (p *pool) stopAfterJobEnds(ctx context.Context, stop context.CancelFunc, r *ephemeralRunner, log *slog.Logger) {

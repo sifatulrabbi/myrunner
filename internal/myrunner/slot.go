@@ -7,14 +7,12 @@ import (
 
 type jobSlot struct {
 	mu      sync.Mutex
-	work    sync.WaitGroup
-	closed  bool
 	holder  *pool
 	waiting []*pool
 }
 
 func (s *jobSlot) request(p *pool) {
-	if s.holder == p {
+	if s.holder == p || p.ctx.Err() != nil {
 		return
 	}
 	if s.holder == nil {
@@ -42,21 +40,23 @@ func (s *jobSlot) release(p *pool) {
 		return
 	}
 	s.holder = nil
-	for len(s.waiting) > 0 && !s.closed && p.ctx.Err() == nil {
+	if p.ctx.Err() != nil {
+		return
+	}
+	if p.wantsRunner() && !slices.Contains(s.waiting, p) {
+		s.waiting = append(s.waiting, p)
+	}
+	for len(s.waiting) > 0 {
 		next := s.waiting[0]
 		s.waiting = s.waiting[1:]
-		if next.wantsRunner() {
-			s.holder = next
-			next.log.Info("job slot handed over", "from", p.cfg.Name)
-			next.startRunner()
-			return
+		if !next.wantsRunner() {
+			continue
 		}
+		s.holder = next
+		if next != p {
+			next.log.Info("job slot handed over", "from", p.cfg.Name)
+		}
+		next.startRunner()
+		return
 	}
-}
-
-func (s *jobSlot) close() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	s.work.Wait()
 }
