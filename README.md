@@ -32,7 +32,11 @@ gh api repos/OWNER/REPO/deployments -f ref="$GITHUB_REF_NAME" -f environment=pro
 
 The agent applies the newest **Deployment** for each app's environment that hasn't finished: no status yet, or `queued`, `pending` or `in_progress`. It never re-applies one that ended in `success` or `failure`, even after a restart. An agent stopped mid-deploy, whether killed or shut down with SIGINT or SIGTERM, leaves that **Deployment** `in_progress`, and the next start applies it again; applying the same image twice is harmless. A status the agent has already decided on is still sent while it shuts down. Pull, compose apply and health check must finish within the app's `deploy_timeout` (default 10m).
 
-Status descriptions are public to anyone who can read the repo, so they carry only fixed phrases such as `pull failed, see Deploy agent log`. The full error, which can include docker or compose output, goes only to the agent's local log. Catching up on older **Deployments** and marking superseded ones inactive is #12.
+Only the newest **Deployment** ever runs. When it finishes, the agent walks back through older ones in that environment and marks each unfinished one `inactive` ("Superseded by Deployment N"), so **Deployments** created while the agent was offline are caught up by applying the newest and retiring the rest. If the newest succeeded, it also marks the previously successful one `inactive`; GitHub's own `auto_inactive` does this only for non-production environments. The walk stops at the first `success` or `inactive` **Deployment**, since everything before it was settled when that one was handled.
+
+Rolling back is creating a new **Deployment** whose payload names the older image; it is applied like any other.
+
+Status descriptions are public to anyone who can read the repo, so they carry only fixed phrases such as `pull failed, see Deploy agent log`. The full error, which can include docker or compose output, goes only to the agent's local log.
 
 ### Compose contract for apps
 

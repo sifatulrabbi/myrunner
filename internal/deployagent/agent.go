@@ -15,6 +15,7 @@ const (
 	InProgress State = "in_progress"
 	Success    State = "success"
 	Failure    State = "failure"
+	Inactive   State = "inactive"
 	queued     State = "queued"
 	pending    State = "pending"
 )
@@ -116,7 +117,9 @@ func (a *Agent) Poll(ctx context.Context) {
 
 func (a *Agent) poll(ctx context.Context, app App) {
 	log := a.log.With("app", app.Name, "repo", app.Repo, "environment", app.Environment)
-	newest, ok, err := first(a.deployments.ListDeployments(ctx, app.Repo, app.Environment))
+	next, stop := iter.Pull2(a.deployments.ListDeployments(ctx, app.Repo, app.Environment))
+	defer stop()
+	newest, err, ok := next()
 	if err != nil {
 		log.Error("list deployments", "err", err)
 		return
@@ -124,21 +127,60 @@ func (a *Agent) poll(ctx context.Context, app App) {
 	if !ok || a.handled[app.Name] == newest.ID {
 		return
 	}
+	outcome, settled := a.settle(ctx, app, newest, log.With("deployment", newest.ID, "image", newest.Image))
+	if !settled {
+		return
+	}
+	for older, err, ok := next(); ok; older, err, ok = next() {
+		if err != nil {
+			log.Error("list deployments", "err", err)
+			return
+		}
+		if !a.retire(ctx, app, older.ID, newest.ID, outcome == Success, log.With("deployment", older.ID)) {
+			return
+		}
+	}
+}
+
+func (a *Agent) settle(ctx context.Context, app App, newest Deployment, log *slog.Logger) (outcome State, settled bool) {
 	state, err := a.deployments.LatestState(ctx, app.Repo, newest.ID)
 	if err != nil {
-		log.Error("read deployment status", "deployment", newest.ID, "err", err)
-		return
+		log.Error("read deployment status", "err", err)
+		return "", false
 	}
 	a.handled[app.Name] = newest.ID
 	if finished(state) {
-		return
+		return state, true
 	}
-	log = log.With("deployment", newest.ID, "image", newest.Image)
 	status, stopped := a.apply(ctx, app, newest, log)
 	if stopped {
-		return
+		return "", false
 	}
 	a.report(ctx, app, newest.ID, status, log)
+	return status.State, true
+}
+
+func (a *Agent) retire(ctx context.Context, app App, id, supersededBy int64, newestSucceeded bool, log *slog.Logger) (keepGoing bool) {
+	state, err := a.deployments.LatestState(ctx, app.Repo, id)
+	if err != nil {
+		log.Error("read deployment status", "err", err)
+		return false
+	}
+	inactive := Status{State: Inactive, Description: fmt.Sprintf("Superseded by Deployment %d", supersededBy)}
+	switch {
+	case state == Inactive:
+		return false
+	case state == Success:
+		if newestSucceeded {
+			a.report(ctx, app, id, inactive, log)
+		}
+		return false
+	case finished(state):
+		return true
+	default:
+		a.report(ctx, app, id, inactive, log)
+		return true
+	}
 }
 
 func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) (status Status, stopped bool) {
@@ -220,13 +262,6 @@ func (a *Agent) report(ctx context.Context, app App, id int64, status Status, lo
 		return
 	}
 	log.Info("reported deployment status", "state", status.State, "description", status.Description)
-}
-
-func first(list iter.Seq2[Deployment, error]) (Deployment, bool, error) {
-	for d, err := range list {
-		return d, err == nil, err
-	}
-	return Deployment{}, false, nil
 }
 
 func finished(s State) bool {
