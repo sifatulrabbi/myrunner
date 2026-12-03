@@ -19,7 +19,7 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Fatalf("github %+v", cfg.GitHub)
 	}
 	app := cfg.Apps[0]
-	if app.Repo == "" || app.Environment == "" || app.ComposeDir == "" || app.Service == "" || app.EnvFile == "" || app.HealthCheck.URL == "" {
+	if app.Repo == "" || app.ImageRepository == "" || app.Environment == "" || app.ComposeDir == "" || app.Service == "" || app.EnvFile == "" || app.HealthCheck.URL == "" {
 		t.Fatalf("app %+v", app)
 	}
 }
@@ -49,6 +49,8 @@ func TestConfigErrorsNameTheBadField(t *testing.T) {
 		"bad health url":       {"url: http://127.0.0.1:8080/healthz", "url: 127.0.0.1", "apps[0].health_check.url"},
 		"missing environment":  {"environment: production", "", "apps[0].environment"},
 		"relative state dir":   {"state_dir: /var/lib/deploy-agent", "state_dir: state", "state_dir"},
+		"missing image repo":   {"image_repository: ghcr.io/sifatulrabbi/hello", "", "apps[0].image_repository"},
+		"image repo with tag":  {"image_repository: ghcr.io/sifatulrabbi/hello", "image_repository: ghcr.io/sifatulrabbi/hello:1", "apps[0].image_repository"},
 		"unknown field":        {"service: web", "service: web\n    servce: web", "servce"},
 	}
 	for name, c := range cases {
@@ -75,6 +77,7 @@ const validConfig = `github:
 state_dir: /var/lib/deploy-agent
 apps:
   - repo: sifatulrabbi/hello
+    image_repository: ghcr.io/sifatulrabbi/hello
     environment: production
     compose_dir: /srv/hello
     service: web

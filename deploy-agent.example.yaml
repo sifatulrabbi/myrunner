@@ -30,6 +30,13 @@ apps:
   - name: hello
     # owner/name of the GitHub repo whose Deployments this app follows.
     repo: sifatulrabbi/hello
+    # The only image repository this app runs. A Deployment whose
+    # payload.image names any other repository, or has no tag or digest, is
+    # reported failure without pulling. Docker Hub images may be written as
+    # owner/app or docker.io/owner/app.
+    image_repository: ghcr.io/sifatulrabbi/hello
+    # Accept only images pinned by digest (repo@sha256:...). Optional, default false.
+    require_digest: false
     # Only Deployments created for this environment are applied.
     environment: production
     # Absolute path of the directory holding the app's compose file

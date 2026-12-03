@@ -79,6 +79,9 @@ func validate(cfg Config) error {
 		if owner, name, ok := strings.Cut(app.Repo, "/"); !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 			fail(field("repo"), "must be owner/name")
 		}
+		if !validRepository(app.ImageRepository) {
+			fail(field("image_repository"), "must be an image repository without tag or digest, e.g. ghcr.io/owner/app")
+		}
 		if app.Environment == "" {
 			fail(field("environment"), "required")
 		}

@@ -110,14 +110,15 @@ const repo = "sifatulrabbi/hello"
 
 func helloApp() deployagent.App {
 	return deployagent.App{
-		Name:         "hello",
-		Repo:         repo,
-		Environment:  "production",
-		ComposeDir:   "/srv/hello",
-		Service:      "web",
-		EnvFile:      "/srv/hello/.env",
-		PollInterval: 30 * time.Second,
-		HealthCheck:  deployagent.HealthCheck{URL: "http://127.0.0.1:8080/healthz", Timeout: 10 * time.Second, Interval: time.Second},
+		Name:            "hello",
+		Repo:            repo,
+		ImageRepository: "docker.io/sifatulrabbi/hello",
+		Environment:     "production",
+		ComposeDir:      "/srv/hello",
+		Service:         "web",
+		EnvFile:         "/srv/hello/.env",
+		PollInterval:    30 * time.Second,
+		HealthCheck:     deployagent.HealthCheck{URL: "http://127.0.0.1:8080/healthz", Timeout: 10 * time.Second, Interval: time.Second},
 	}
 }
 
@@ -129,8 +130,10 @@ func TestAppliesNewDeploymentAndReportsSuccess(t *testing.T) {
 	gh := newFakeGitHub()
 	rt := &fakeRuntime{healthyAt: 1}
 	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "ghcr.io/sifatulrabbi/hello@sha256:" + sha})
+	app := helloApp()
+	app.ImageRepository = "ghcr.io/sifatulrabbi/hello"
 
-	newAgent(gh, rt, helloApp()).Poll(context.Background())
+	newAgent(gh, rt, app).Poll(context.Background())
 
 	want := "ghcr.io/sifatulrabbi/hello@sha256:" + sha
 	if !slices.Equal(rt.pulled, []string{want}) || !slices.Equal(rt.applied, []string{want}) {
@@ -206,25 +209,72 @@ func TestIgnoresDeploymentsForOtherEnvironments(t *testing.T) {
 }
 
 func TestImageReferenceIsRegistryAgnostic(t *testing.T) {
-	for _, image := range []string{
-		"sifatulrabbi/hello:1.0.0",
-		"docker.io/library/nginx:1.27",
-		"nginx",
-		"ghcr.io/sifatulrabbi/hello:main",
-		"ghcr.io/dahuki-labs/sifatul-api@sha256:" + sha,
-		"registry.example.com:5000/team/app:v2",
+	for _, c := range []struct{ repository, image string }{
+		{"docker.io/sifatulrabbi/hello", "sifatulrabbi/hello:1.0.0"},
+		{"sifatulrabbi/hello", "docker.io/sifatulrabbi/hello:1.0.0"},
+		{"docker.io/library/nginx", "nginx:1.27"},
+		{"nginx", "docker.io/library/nginx:1.27"},
+		{"ghcr.io/sifatulrabbi/hello", "ghcr.io/sifatulrabbi/hello:main"},
+		{"ghcr.io/dahuki-labs/sifatul-api", "GHCR.io/dahuki-labs/sifatul-api@sha256:" + sha},
+		{"registry.example.com:5000/team/app", "registry.example.com:5000/team/app:v2@sha256:" + sha},
 	} {
-		t.Run(image, func(t *testing.T) {
+		t.Run(c.image, func(t *testing.T) {
+			gh := newFakeGitHub()
+			rt := &fakeRuntime{healthyAt: 1}
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: c.image})
+			app := helloApp()
+			app.ImageRepository = c.repository
+
+			newAgent(gh, rt, app).Poll(context.Background())
+
+			if !slices.Equal(rt.applied, []string{c.image}) {
+				t.Fatalf("applied %v", rt.applied)
+			}
+		})
+	}
+}
+
+func TestRejectsImagesOutsideTheAppsRepository(t *testing.T) {
+	for name, image := range map[string]string{
+		"other owner":          "docker.io/evil/x:1.0.0",
+		"same name elsewhere":  "ghcr.io/sifatulrabbi/hello:1.0.0",
+		"name with the prefix": "sifatulrabbi/hello-evil:1.0.0",
+		"no tag or digest":     "sifatulrabbi/hello",
+	} {
+		t.Run(name, func(t *testing.T) {
 			gh := newFakeGitHub()
 			rt := &fakeRuntime{healthyAt: 1}
 			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: image})
 
 			newAgent(gh, rt, helloApp()).Poll(context.Background())
 
-			if !slices.Equal(rt.applied, []string{image}) {
-				t.Fatalf("applied %v", rt.applied)
+			if len(rt.pulled) != 0 {
+				t.Fatalf("pulled %v", rt.pulled)
+			}
+			if got := gh.statuses[7]; len(got) != 1 || got[0].State != deployagent.Failure || !strings.HasPrefix(got[0].Description, "image not allowed") {
+				t.Fatalf("statuses %+v", got)
 			}
 		})
+	}
+}
+
+func TestRequireDigestRejectsTagOnlyImages(t *testing.T) {
+	app := helloApp()
+	app.RequireDigest = true
+	gh := newFakeGitHub()
+	rt := &fakeRuntime{healthyAt: 1}
+	gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
+	gh.create(repo, deployagent.Deployment{ID: 8, Environment: "staging", Image: "sifatulrabbi/hello:1.0.0@sha256:" + sha})
+	staging := app
+	staging.Name, staging.Environment = "hello-staging", "staging"
+
+	newAgent(gh, rt, app, staging).Poll(context.Background())
+
+	if !slices.Equal(rt.pulled, []string{"sifatulrabbi/hello:1.0.0@sha256:" + sha}) {
+		t.Fatalf("pulled %v", rt.pulled)
+	}
+	if got := gh.states(7); !slices.Equal(got, []deployagent.State{deployagent.Failure}) {
+		t.Fatalf("statuses %v", got)
 	}
 }
 

@@ -35,14 +35,16 @@ type HealthCheck struct {
 }
 
 type App struct {
-	Name         string        `yaml:"name"`
-	Repo         string        `yaml:"repo"`
-	Environment  string        `yaml:"environment"`
-	ComposeDir   string        `yaml:"compose_dir"`
-	Service      string        `yaml:"service"`
-	EnvFile      string        `yaml:"env_file"`
-	PollInterval time.Duration `yaml:"poll_interval"`
-	HealthCheck  HealthCheck   `yaml:"health_check"`
+	Name            string        `yaml:"name"`
+	Repo            string        `yaml:"repo"`
+	ImageRepository string        `yaml:"image_repository"`
+	RequireDigest   bool          `yaml:"require_digest"`
+	Environment     string        `yaml:"environment"`
+	ComposeDir      string        `yaml:"compose_dir"`
+	Service         string        `yaml:"service"`
+	EnvFile         string        `yaml:"env_file"`
+	PollInterval    time.Duration `yaml:"poll_interval"`
+	HealthCheck     HealthCheck   `yaml:"health_check"`
 }
 
 type Deployments interface {
@@ -133,6 +135,9 @@ func (a *Agent) poll(ctx context.Context, app App) {
 func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) Status {
 	if !validImage(d.Image) {
 		return failed(log, "invalid payload.image", fmt.Errorf("payload.image %q is not a valid image reference", d.Image))
+	}
+	if err := imageAllowed(app, d.Image); err != nil {
+		return failed(log, "image not allowed", err)
 	}
 	log.Info("applying deployment")
 	a.report(ctx, app, d.ID, Status{State: InProgress, Description: "Deploy agent is applying " + d.Image}, log)

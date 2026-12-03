@@ -87,6 +87,7 @@ func TestDeployAgentAppliesDeploymentsWithDocker(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	for i, image := range []string{"stefanprodan/podinfo:6.7.1", "ghcr.io/stefanprodan/podinfo:6.7.0"} {
+		app.ImageRepository = image[:strings.LastIndex(image, ":")]
 		gh := &oneDeployment{Deployment: deployagent.Deployment{ID: int64(i + 1), Environment: "production", Image: image}}
 		deployagent.New([]deployagent.App{app}, gh, rt, deployagent.SystemClock{}, log).Poll(context.Background())
 
