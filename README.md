@@ -23,7 +23,7 @@ Only a **Trusted trigger** runs a Job. The gate (`cmd/trigger-gate`) is baked in
 | `push` | to `refs/heads/main` |
 | `workflow_dispatch` | on `refs/heads/main` |
 
-Everything else fails the Job with an error naming the refused trigger: fork pull requests, pull requests into other branches, pushes to other branches or tags, dispatches on other refs, `pull_request_target`, `workflow_run`, `schedule`, `issue_comment`, and any event whose payload it cannot read. A dispatch is limited to `main` because a branch already gets CI through a pull request into `main`; allowing dispatch on any ref would run code that no pull request has shown.
+Everything else is refused before any workflow step runs: fork pull requests, pull requests into other branches, pushes to other branches or tags, dispatches on other refs, `pull_request_target`, `workflow_run`, `schedule`, `issue_comment`, and any event whose payload it cannot read. On a refusal the gate prints an error naming the refused trigger and kills the runner's worker process, so no later step runs, not even one with `if: always()` or an action's `pre:` script; the runner hook alone would only fail its own step. **myrunner** logs the reason when the runner exits and destroys the VM. A dispatch is limited to `main` because a branch already gets CI through a pull request into `main`; allowing dispatch on any ref would run code that no pull request has shown.
 
 GitHub also blocks `pull_request_target` on public repositories by default, failing the run at startup before any Job is queued ([default policy](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target)); the gate refuses it anyway, in case that policy is relaxed or the repo is private.
 
