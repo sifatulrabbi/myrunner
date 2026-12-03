@@ -25,6 +25,8 @@ Only a **Trusted trigger** runs a Job. The gate (`cmd/trigger-gate`) is baked in
 
 Everything else fails the Job with an error naming the refused trigger: fork pull requests, pull requests into other branches, pushes to other branches or tags, dispatches on other refs, `pull_request_target`, `workflow_run`, `schedule`, `issue_comment`, and any event whose payload it cannot read. A dispatch is limited to `main` because a branch already gets CI through a pull request into `main`; allowing dispatch on any ref would run code that no pull request has shown.
 
+GitHub also blocks `pull_request_target` on public repositories by default, failing the run at startup before any Job is queued ([default policy](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target)); the gate refuses it anyway, in case that policy is relaxed or the repo is private.
+
 Two more layers:
 
 - In each opted-in public repo and in the `dahuki-labs` org, set Settings, Actions, General, "Approval for running fork pull request workflows from contributors" to "Require approval for all external contributors". A fork pull request then waits for a maintainer before GitHub even queues its Job.
