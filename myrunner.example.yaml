@@ -6,7 +6,9 @@
 github:
   # The runner GitHub App. It needs repository "Administration: read and
   # write" for repo scale sets, organization "Self-hosted runners: read and
-  # write" for org scale sets, and "Metadata: read". Nothing else.
+  # write" for org scale sets, repository "Actions: read and write" to cancel
+  # the workflow run of a Job whose VM myrunner destroyed (GitHub cancels the
+  # whole run, not one Job), and "Metadata: read". Nothing else.
   app_id: "6045321"
   # macOS Keychain generic password holding the App's private key:
   # service = this value, account = app_id, password = the PEM file
