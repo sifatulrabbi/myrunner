@@ -22,10 +22,10 @@ It passes only with four adjustments, each one held in place by a contract check
 | Base image, compressed (arm64) | 166 MB |
 | Base image, unpacked rootfs on disk | 518 MB |
 | Guest kernel on disk | 29 MB |
-| Per-**Job** disk, idle VM, real host free space | 0 MiB (the VM disk is an APFS clone of the image) |
-| Per-**Job** disk, idle VM, as `du` counts it | 714 MiB |
-| Per-**Job** disk after writing 512 MiB inside the VM (`du`) | 1226 MiB |
-| Disk after destroy and prune | back to baseline |
+| Per-**Job** disk, idle VM (host free space used) | 0 to 1 MiB (the VM disk is an APFS clone of the image) |
+| Per-**Job** disk after writing 512 MiB inside the VM (host free space used) | 513 MiB |
+| Per-**Job** disk, idle VM, as `du` counts it | 714 MiB (`du` counts the clone in full) |
+| Host free space after destroy and prune | back to baseline |
 | Base image build, cold | 104 s |
 
 ### Base image
@@ -45,9 +45,11 @@ It passes only with four adjustments, each one held in place by a contract check
 ## Consequences
 
 - CPU and memory limits (1 CPU, 2 GB to start) are the VM's real size, not a soft container cap.
-- Only the base image stays on disk; per-**Job** disk is reclaimed when the VM is destroyed, and the runtime's leftover space is pruned by **myrunner**.
+- Only the base image stays on disk; per-**Job** disk is reclaimed when the VM is destroyed, and the runtime's leftover space is pruned by **myrunner**. Prune deletes only stopped VMs carrying **myrunner**'s label and only dangling images, so the base image and anything else on the **Runner host** survive.
+- A **Job** has no disk cap. The VM's root disk is a sparse ext4 file of about 513 GiB on the host volume (the VM sees a 504 GiB filesystem), and Apple `container` 1.7.1 has no option to size it, so a **Job** can fill the host's disk. **myrunner** watches the host's free space while a **Job** runs and destroys its VM when free space drops below a floor (#8). If that is not enough, the runtime's data directory can live on its own APFS volume with a quota; creating one needs admin rights, so it is Sifatul's call.
 - A VM starts more slowly than a container, and that cost is paid on every **Job**: about half a second, or about two seconds with Docker.
 - An **Ephemeral runner** has no network interface. Everything it fetches, including Docker pulls, goes through the one socket **myrunner** relays to the egress proxy, so the **Egress allowlist** is enforced on the **Runner host**, outside the VM.
+- Every VM reaches the egress proxy from 127.0.0.1, so the proxy alone cannot tell **Jobs** apart. The relay logs each upstream connection with the VM's name and the host-side local port it dialed from, so #6 can tie each proxy decision to a **Job**.
 - The egress relay lives in the **myrunner** process. If **myrunner** stops, running VMs lose egress; they are leftovers that **myrunner** destroys when it starts again.
-- `du` counts each VM's cloned disk in full, so it overstates real use. The disk guard has to measure host free space, not `du` of the runtime's directory.
+- `du` counts each VM's cloned disk in full, so it overstates real use. The VM runtime port therefore reports the free space of the host volume holding the runtime's data, and the disk guard uses that.
 - Building the base image starts Apple `container`'s builder VM (`buildkit`, 2 CPUs and 2 GB). It must not be left running on the **Runner host** next to **Jobs**.
