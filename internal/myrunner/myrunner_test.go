@@ -65,7 +65,7 @@ func start(t *testing.T, cfg myrunner.Config, arrange ...func(*harness)) *harnes
 		done:    make(chan struct{}),
 	}
 	for _, s := range cfg.ScaleSets {
-		h.github.scaleSets[s.Name] = &fakeScaleSet{name: s.Name, events: events, messages: make(chan myrunner.Message)}
+		h.github.scaleSets[s.Name] = &fakeScaleSet{name: s.Name, events: events, messages: make(chan delivery)}
 	}
 	for _, a := range arrange {
 		a(h)
@@ -108,10 +108,32 @@ func (h *harness) scaleSet(name string) *fakeScaleSet {
 
 func (h *harness) deliver(name string, msg myrunner.Message) {
 	h.t.Helper()
+	h.waitHandled(name, h.send(name, delivery{msg: msg, handled: make(chan struct{})}))
+}
+
+func (h *harness) deliverDuringShutdown(name string, msg myrunner.Message) {
+	h.t.Helper()
+	d := h.send(name, delivery{msg: msg, handled: make(chan struct{}), afterShutdown: true})
+	h.cancel()
+	h.waitHandled(name, d)
+}
+
+func (h *harness) send(name string, d delivery) delivery {
+	h.t.Helper()
 	select {
-	case h.scaleSet(name).messages <- msg:
+	case h.scaleSet(name).messages <- d:
 	case <-time.After(waitTimeout):
 		h.t.Fatalf("scale set %s is not listening", name)
+	}
+	return d
+}
+
+func (h *harness) waitHandled(name string, d delivery) {
+	h.t.Helper()
+	select {
+	case <-d.handled:
+	case <-time.After(waitTimeout):
+		h.t.Fatalf("scale set %s did not finish handling the message", name)
 	}
 }
 
@@ -409,21 +431,6 @@ func TestAScaleSetRunsOneJobAtATime(t *testing.T) {
 	}
 }
 
-func TestQueuedJobGetsARunnerOnTheNextPollAfterThePreviousVMIsGone(t *testing.T) {
-	h := startListening(t, canaryConfig())
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(2)})
-	first := runnerFrom(h.expect("jit ", "create ", "run ")[0])
-
-	h.runtime.exit(first, 0, "")
-	h.expect("destroy "+first, "remove-runner ")
-	h.deliver("myrunner-canary", myrunner.Message{})
-
-	second := runnerFrom(h.expect("jit ", "create ", "run ")[0])
-	if second == first {
-		t.Fatal("reused the runner name")
-	}
-}
-
 func TestShutdownDestroysTheRunningVMAndBoundsItsDeregistration(t *testing.T) {
 	h := startListening(t, canaryConfig())
 	runner := h.runnerAssigned()
@@ -486,6 +493,134 @@ func TestListenerThatFailsIsRestartedAfterABackoff(t *testing.T) {
 	h.expect("jit ")
 }
 
+func threeScaleSets() myrunner.Config {
+	cfg := canaryConfig()
+	cfg.ScaleSets = nil
+	for _, name := range []string{"set-a", "set-b", "set-c"} {
+		cfg.ScaleSets = append(cfg.ScaleSets, myrunner.ScaleSetConfig{Name: name, URL: "https://github.com/sifatulrabbi/" + name, InstallationID: 188713100})
+	}
+	return cfg
+}
+
+func (h *harness) demand(scaleSet string, jobs int) {
+	h.t.Helper()
+	h.deliver(scaleSet, myrunner.Message{Statistics: assigned(jobs)})
+}
+
+func (h *harness) expectRunnerFor(scaleSet string) string {
+	h.t.Helper()
+	return runnerFrom(h.expect("jit "+scaleSet+" ", "create ", "run ")[0])
+}
+
+func (h *harness) finishJob(scaleSet, runner string, stillAssigned int) {
+	h.t.Helper()
+	job := myrunner.Job{ID: runner + "-job", Repository: "sifatulrabbi/" + scaleSet, RunnerName: runner, Result: "succeeded"}
+	h.deliver(scaleSet, myrunner.Message{Statistics: assigned(stillAssigned), Started: []myrunner.Job{job}, Completed: []myrunner.Job{job}})
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+}
+
+func TestOnlyOneJobRunsAtATimeAcrossScaleSets(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+
+	h.demand("set-b", 1)
+	h.expectQuiet()
+
+	h.finishJob("set-a", a, 0)
+	h.expectRunnerFor("set-b")
+}
+
+func TestScaleSetsGetTheSlotInTheOrderTheirJobsWereAssigned(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-c", 1)
+	h.demand("set-b", 1)
+	h.expectQuiet()
+
+	h.finishJob("set-a", a, 0)
+	c := h.expectRunnerFor("set-c")
+	h.finishJob("set-c", c, 0)
+	h.expectRunnerFor("set-b")
+}
+
+func TestAScaleSetWithMoreQueuedJobsTakesTurnsWithAWaitingScaleSet(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 3)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.finishJob("set-a", a, 2)
+	b := h.expectRunnerFor("set-b")
+	h.expectQuiet()
+
+	h.finishJob("set-b", b, 0)
+	h.expectRunnerFor("set-a")
+}
+
+func TestJobCancelledWhileWaitingForTheSlotGivesUpItsTurn(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.demand("set-b", 0)
+	h.finishJob("set-a", a, 0)
+	h.expectQuiet()
+
+	h.demand("set-b", 1)
+	h.expectRunnerFor("set-b")
+}
+
+func TestNextJobOnTheSameScaleSetStartsAsSoonAsThePreviousVMIsGone(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 2)
+	first := h.expectRunnerFor("set-a")
+
+	h.finishJob("set-a", first, 1)
+
+	if second := h.expectRunnerFor("set-a"); second == first {
+		t.Fatal("reused the runner name")
+	}
+}
+
+func TestScaleSetThatStopsWaitingAndAsksAgainGoesToTheBackOfTheQueue(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+	h.demand("set-c", 1)
+	h.demand("set-b", 0)
+	h.demand("set-b", 1)
+
+	h.finishJob("set-a", a, 0)
+	c := h.expectRunnerFor("set-c")
+	h.finishJob("set-c", c, 0)
+	h.expectRunnerFor("set-b")
+}
+
+func TestMessageHandledDuringShutdownStartsNoRunner(t *testing.T) {
+	h := startListening(t, canaryConfig())
+
+	h.deliverDuringShutdown("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+
+	h.expectQuiet()
+}
+
+func TestShutdownDoesNotHandTheSlotToAWaitingScaleSet(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.cancel()
+
+	h.expect("destroy "+a, "remove-runner ")
+	h.expectQuiet()
+}
+
 type fakeGitHub struct {
 	events    chan string
 	scaleSets map[string]*fakeScaleSet
@@ -520,10 +655,16 @@ func (g *fakeGitHub) registeredConfigs() []myrunner.ScaleSetConfig {
 	return slices.Clone(g.registered)
 }
 
+type delivery struct {
+	msg           myrunner.Message
+	handled       chan struct{}
+	afterShutdown bool
+}
+
 type fakeScaleSet struct {
 	name     string
 	events   chan string
-	messages chan myrunner.Message
+	messages chan delivery
 
 	mu             sync.Mutex
 	max            int
@@ -548,8 +689,13 @@ func (s *fakeScaleSet) Listen(ctx context.Context, maxRunners int, handle func(c
 			return ctx.Err()
 		case err := <-listenErr:
 			return err
-		case msg := <-s.messages:
-			if err := handle(ctx, msg); err != nil {
+		case d := <-s.messages:
+			if d.afterShutdown {
+				<-ctx.Done()
+			}
+			err := handle(ctx, d.msg)
+			close(d.handled)
+			if err != nil {
 				return err
 			}
 		}
