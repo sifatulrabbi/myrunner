@@ -59,7 +59,7 @@ func start(t *testing.T, cfg myrunner.Config, arrange ...func(*harness)) *harnes
 		cfg:     cfg,
 		events:  events,
 		github:  &fakeGitHub{events: events, scaleSets: map[string]*fakeScaleSet{}},
-		runtime: &fakeRuntime{events: events, runs: map[string]chan vmruntime.Result{}},
+		runtime: &fakeRuntime{events: events, runs: map[string]chan vmruntime.Result{}, free: 1 << 40},
 		clock:   &fakeClock{now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)},
 		logs:    &syncBuffer{},
 		done:    make(chan struct{}),
@@ -633,6 +633,122 @@ func TestShutdownDoesNotHandTheSlotToAWaitingScaleSet(t *testing.T) {
 	h.expectQuiet()
 }
 
+func TestStartupDestroysLeftoverVMsRemovesTheirRunnersAndPrunesBeforeListening(t *testing.T) {
+	h := start(t, canaryConfig(), func(h *harness) {
+		h.runtime.leaveOver("myrunner-canary-0a1b2c3d", "retired-set-deadbeef")
+	})
+
+	h.expect(
+		"destroy myrunner-canary-0a1b2c3d",
+		"destroy retired-set-deadbeef",
+		"remove-runner-named myrunner-canary-0a1b2c3d",
+		"listen myrunner-canary",
+	)
+	h.expectQuiet()
+	if n := h.runtime.prunes(); n != 1 {
+		t.Errorf("pruned %d times before listening, want once", n)
+	}
+	h.logs.wait(t, "leftover VM destroyed")
+}
+
+func TestLeftoverVMThatCannotBeDestroyedKeepsItsRunnerRegistrationAndStartupGoesOn(t *testing.T) {
+	h := start(t, canaryConfig(), func(h *harness) {
+		h.runtime.leaveOver("myrunner-canary-0a1b2c3d")
+		h.runtime.failDestroy(1)
+	})
+
+	h.expect("destroy myrunner-canary-0a1b2c3d", "listen myrunner-canary")
+	h.expectQuiet()
+	h.logs.wait(t, "destroying a leftover VM failed")
+}
+
+func TestRuntimeIsPrunedAfterEveryJobBeforeTheNextOneStarts(t *testing.T) {
+	h := startListening(t, threeScaleSets())
+	h.demand("set-a", 1)
+	a := h.expectRunnerFor("set-a")
+	h.demand("set-b", 1)
+
+	h.finishJob("set-a", a, 0)
+	h.expectRunnerFor("set-b")
+
+	if n := h.runtime.prunes(); n != 2 {
+		t.Errorf("pruned %d times, want once at startup and once after the first job", n)
+	}
+}
+
+const diskFloor = 30 << 30
+
+func diskGuarded(cfg myrunner.Config) myrunner.Config {
+	cfg.Disk = myrunner.DiskConfig{MinFreeBytes: diskFloor, CheckEvery: time.Second}
+	return cfg
+}
+
+func TestJobWaitsWithoutARunnerWhileFreeDiskSpaceIsBelowTheFloorAndStartsOnceItIsBack(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	h.runtime.setFree(diskFloor-1, nil)
+
+	h.demand("myrunner-canary", 1)
+	h.logs.wait(t, "not enough free disk space, job waits")
+	h.expectQuiet()
+	h.advancePastNextWait()
+	h.clock.waitForWaiter(t)
+	h.expectQuiet()
+
+	h.runtime.setFree(diskFloor, nil)
+	h.advancePastNextWait()
+	h.expectRunnerFor("myrunner-canary")
+	entry := h.logs.find(t, "not enough free disk space, job waits")
+	if entry["free_bytes"] != float64(diskFloor-1) || entry["min_free_bytes"] != float64(diskFloor) {
+		t.Errorf("logged %v, want the free space and the floor", entry)
+	}
+}
+
+func TestJobCancelledWhileWaitingForDiskSpaceGivesUpTheSlot(t *testing.T) {
+	h := startListening(t, diskGuarded(threeScaleSets()))
+	h.runtime.setFree(diskFloor-1, nil)
+	h.demand("set-a", 1)
+	h.logs.wait(t, "not enough free disk space, job waits")
+
+	h.demand("set-a", 0)
+	h.runtime.setFree(diskFloor, nil)
+	h.demand("set-b", 1)
+
+	h.expectRunnerFor("set-b")
+}
+
+func TestVMIsDestroyedWhenFreeDiskSpaceFallsBelowTheFloorDuringItsJob(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	runner := h.runnerAssigned()
+	job := canaryJob(runner)
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{job}})
+	h.advancePastNextWait()
+	h.clock.waitForWaiter(t)
+	h.expectQuiet()
+
+	h.runtime.setFree(diskFloor-1, nil)
+	h.advancePastNextWait()
+
+	h.expect("destroy " + runner)
+	h.expectQuiet()
+	entry := h.logs.find(t, "free disk space fell below the floor, destroying the VM")
+	if entry["job_id"] != "job-1" || entry["runner"] != runner || entry["free_bytes"] != float64(diskFloor-1) {
+		t.Errorf("logged %v, want the job, its runner and the free space", entry)
+	}
+}
+
+func TestDiskProbeThatFailsDoesNotHoldOrKillJobs(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	h.runtime.setFree(0, errors.New("container system status failed"))
+
+	runner := h.runnerAssigned()
+	h.advancePastNextWait()
+
+	h.expectQuiet()
+	h.logs.wait(t, "checking free disk space failed")
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+}
+
 type fakeGitHub struct {
 	events    chan string
 	scaleSets map[string]*fakeScaleSet
@@ -745,6 +861,11 @@ func (s *fakeScaleSet) RemoveRunner(ctx context.Context, runnerID int64) error {
 	return err
 }
 
+func (s *fakeScaleSet) RemoveRunnerByName(_ context.Context, name string) error {
+	s.events <- "remove-runner-named " + name
+	return nil
+}
+
 func (s *fakeScaleSet) failRemove(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -779,6 +900,10 @@ type fakeRuntime struct {
 	argvs           map[string][]string
 	stdins          map[string]string
 	runs            map[string]chan vmruntime.Result
+	leftovers       []vmruntime.VM
+	pruned          int
+	free            int64
+	freeErr         error
 }
 
 func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.VM, error) {
@@ -834,9 +959,44 @@ func (r *fakeRuntime) Destroy(_ context.Context, vm vmruntime.VM) error {
 	return nil
 }
 
-func (r *fakeRuntime) Leftovers(context.Context) ([]vmruntime.VM, error) { return nil, nil }
-func (r *fakeRuntime) Prune(context.Context) error                       { return nil }
-func (r *fakeRuntime) HostFreeBytes(context.Context) (int64, error)      { return 1 << 40, nil }
+func (r *fakeRuntime) Leftovers(context.Context) ([]vmruntime.VM, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.leftovers), nil
+}
+
+func (r *fakeRuntime) Prune(context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pruned++
+	return nil
+}
+
+func (r *fakeRuntime) HostFreeBytes(context.Context) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.free, r.freeErr
+}
+
+func (r *fakeRuntime) leaveOver(names ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, name := range names {
+		r.leftovers = append(r.leftovers, vmruntime.VM{Name: name})
+	}
+}
+
+func (r *fakeRuntime) prunes() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pruned
+}
+
+func (r *fakeRuntime) setFree(bytes int64, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.free, r.freeErr = bytes, err
+}
 
 func (r *fakeRuntime) failCreate(err error) {
 	r.mu.Lock()

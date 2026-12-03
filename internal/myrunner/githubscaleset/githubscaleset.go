@@ -150,6 +150,14 @@ func (s *scaleSet) RemoveRunner(ctx context.Context, runnerID int64) error {
 	return removeRunnerError(s.client.RemoveRunner(ctx, runnerID))
 }
 
+func (s *scaleSet) RemoveRunnerByName(ctx context.Context, runnerName string) error {
+	runner, err := s.client.GetRunnerByName(ctx, runnerName)
+	if err != nil || runner == nil {
+		return err
+	}
+	return s.RemoveRunner(ctx, int64(runner.ID))
+}
+
 func removeRunnerError(err error) error {
 	switch {
 	case err == nil, errors.Is(err, scaleset.RunnerNotFoundError):

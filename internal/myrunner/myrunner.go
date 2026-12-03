@@ -36,6 +36,7 @@ type ScaleSet interface {
 	Listen(ctx context.Context, maxRunners int, handle func(context.Context, Message) error) error
 	JITConfig(ctx context.Context, runnerName string) (JITConfig, error)
 	RemoveRunner(ctx context.Context, runnerID int64) error
+	RemoveRunnerByName(ctx context.Context, runnerName string) error
 }
 
 type Clock interface {
@@ -95,6 +96,7 @@ func LongestRunnerName(scaleSet string) string {
 }
 
 func (d *Daemon) Run(ctx context.Context) error {
+	stale := d.cleanUpLeftovers(ctx)
 	slot := &jobSlot{}
 	var listeners, work sync.WaitGroup
 	for _, cfg := range d.cfg.ScaleSets {
@@ -108,6 +110,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			wg:       &work,
 			runners:  map[string]*ephemeralRunner{},
 			queuedAt: map[string]time.Time{},
+			stale:    stale[cfg.Name],
 		}
 		listeners.Go(p.listen)
 	}
@@ -130,6 +133,7 @@ type pool struct {
 	runners  map[string]*ephemeralRunner
 	queuedAt map[string]time.Time
 	wg       *sync.WaitGroup
+	stale    []string
 }
 
 type ephemeralRunner struct {
@@ -166,6 +170,7 @@ func (p *pool) listenOnce() error {
 		}
 		p.github = gh
 		p.log.Info("scale set ready", "url", p.cfg.URL)
+		p.removeStaleRunners()
 	}
 	return p.github.Listen(p.ctx, maxRunnersPerScaleSet, p.handle)
 }
@@ -316,6 +321,10 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	log := p.log.With("runner", r.name, "vm", r.name)
 	begin := clock.Now()
 
+	if !p.waitForDiskSpace(ctx, log) {
+		p.forget(r)
+		return
+	}
 	jit, err := p.github.JITConfig(ctx, r.name)
 	if err != nil {
 		log.Error("just-in-time runner config failed", "err", err)
@@ -342,6 +351,7 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 
 	runCtx, stopRunner := context.WithCancel(ctx)
 	go p.stopAfterJobEnds(runCtx, stopRunner, r, log)
+	go p.guardDisk(runCtx, stopRunner, r, log)
 	res, err := vms.Run(runCtx, vm, strings.NewReader(jit.Encoded), p.runJobArgv()...)
 	stopRunner()
 	switch {
@@ -367,6 +377,9 @@ func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log 
 		return
 	}
 	p.deregisterIfUnused(r, log)
+	if p.ctx.Err() == nil {
+		p.d.prune(p.ctx)
+	}
 	p.forget(r)
 }
 
