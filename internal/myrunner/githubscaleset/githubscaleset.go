@@ -2,8 +2,10 @@ package githubscaleset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,24 +49,47 @@ func (g *GitHub) ScaleSet(ctx context.Context, cfg myrunner.ScaleSetConfig) (myr
 	if err != nil {
 		return nil, fmt.Errorf("scale set %s: %w", cfg.Name, err)
 	}
+	want := desiredScaleSet(cfg.Name, groupID)
 	existing, err := client.GetRunnerScaleSet(ctx, groupID, cfg.Name)
 	if err != nil {
 		return nil, fmt.Errorf("scale set %s: look up: %w", cfg.Name, err)
 	}
-	if existing == nil {
-		existing, err = client.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
-			Name:          cfg.Name,
-			RunnerGroupID: groupID,
-			Labels:        []scaleset.Label{{Name: cfg.Name}},
-			RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
-		})
+	switch {
+	case existing == nil:
+		existing, err = client.CreateRunnerScaleSet(ctx, want)
 		if err != nil {
 			return nil, fmt.Errorf("scale set %s: create: %w", cfg.Name, err)
 		}
 		g.logger.Info("scale set created on GitHub", "scale_set", cfg.Name, "scale_set_id", existing.ID)
+	case drifted(existing, want):
+		if _, err := client.UpdateRunnerScaleSet(ctx, existing.ID, want); err != nil {
+			return nil, fmt.Errorf("scale set %s: update labels and runner settings: %w", cfg.Name, err)
+		}
+		g.logger.Info("scale set settings updated on GitHub", "scale_set", cfg.Name, "scale_set_id", existing.ID)
 	}
 	client.SetSystemInfo(g.systemInfo(existing.ID))
 	return &scaleSet{client: client, id: existing.ID, owner: g.owner, logger: g.logger.With("scale_set", cfg.Name)}, nil
+}
+
+func desiredScaleSet(name string, groupID int) *scaleset.RunnerScaleSet {
+	return &scaleset.RunnerScaleSet{
+		Name:          name,
+		RunnerGroupID: groupID,
+		Labels:        []scaleset.Label{{Name: name}},
+		RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
+	}
+}
+
+func drifted(existing, want *scaleset.RunnerScaleSet) bool {
+	labelNames := func(s *scaleset.RunnerScaleSet) []string {
+		var names []string
+		for _, l := range s.Labels {
+			names = append(names, l.Name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	return existing.RunnerSetting != want.RunnerSetting || !slices.Equal(labelNames(existing), labelNames(want))
 }
 
 func (g *GitHub) systemInfo(scaleSetID int) scaleset.SystemInfo {
@@ -95,22 +120,15 @@ func (s *scaleSet) Listen(ctx context.Context, maxRunners int, handle func(conte
 		return err
 	}
 	defer session.Close(context.WithoutCancel(ctx))
-	l, err := listener.New(session, listener.Config{ScaleSetID: s.id, MaxRunners: maxRunners, Logger: s.logger.WithGroup("listener")})
+	l, err := listener.New(session, listener.Config{
+		ScaleSetID: s.id,
+		MaxRunners: maxRunners,
+		Logger:     quieter(s.logger.WithGroup("listener"), slog.LevelWarn),
+	})
 	if err != nil {
 		return err
 	}
-	return l.Run(ctx, scalerFunc(func(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
-		if msg != nil && len(msg.JobAvailableMessages) > 0 {
-			ids := make([]int64, 0, len(msg.JobAvailableMessages))
-			for _, job := range msg.JobAvailableMessages {
-				ids = append(ids, job.RunnerRequestID)
-			}
-			if _, err := session.AcquireJobs(ctx, ids); err != nil {
-				return fmt.Errorf("acquire jobs: %w", err)
-			}
-		}
-		return handle(ctx, ToMessage(msg))
-	}))
+	return l.Run(ctx, scaler{jobs: session, handle: handle})
 }
 
 func (s *scaleSet) JITConfig(ctx context.Context, runnerName string) (myrunner.JITConfig, error) {
@@ -129,16 +147,64 @@ func (s *scaleSet) RemoveRunner(ctx context.Context, runnerID int64) error {
 	if runnerID == 0 {
 		return nil
 	}
-	return s.client.RemoveRunner(ctx, runnerID)
+	return removeRunnerError(s.client.RemoveRunner(ctx, runnerID))
 }
 
-type scalerFunc func(context.Context, *scaleset.RunnerScaleSetMessage) error
-
-func (f scalerFunc) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
-	return f(ctx, msg)
+func removeRunnerError(err error) error {
+	switch {
+	case err == nil, errors.Is(err, scaleset.RunnerNotFoundError):
+		return nil
+	case errors.Is(err, scaleset.JobStillRunningError):
+		return fmt.Errorf("%w: %w", myrunner.ErrRunnerBusy, err)
+	default:
+		return err
+	}
 }
 
-func ToMessage(msg *scaleset.RunnerScaleSetMessage) myrunner.Message {
+type jobAcquirer interface {
+	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
+}
+
+type scaler struct {
+	jobs   jobAcquirer
+	handle func(context.Context, myrunner.Message) error
+}
+
+func (s scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+	if msg != nil && len(msg.JobAvailableMessages) > 0 {
+		ids := make([]int64, 0, len(msg.JobAvailableMessages))
+		for _, job := range msg.JobAvailableMessages {
+			ids = append(ids, job.RunnerRequestID)
+		}
+		if _, err := s.jobs.AcquireJobs(ctx, ids); err != nil {
+			return fmt.Errorf("acquire jobs: %w", err)
+		}
+	}
+	return s.handle(ctx, toMessage(msg))
+}
+
+type minLevelHandler struct {
+	slog.Handler
+	min slog.Level
+}
+
+func quieter(log *slog.Logger, min slog.Level) *slog.Logger {
+	return slog.New(minLevelHandler{Handler: log.Handler(), min: min})
+}
+
+func (h minLevelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.min && h.Handler.Enabled(ctx, level)
+}
+
+func (h minLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return minLevelHandler{Handler: h.Handler.WithAttrs(attrs), min: h.min}
+}
+
+func (h minLevelHandler) WithGroup(name string) slog.Handler {
+	return minLevelHandler{Handler: h.Handler.WithGroup(name), min: h.min}
+}
+
+func toMessage(msg *scaleset.RunnerScaleSetMessage) myrunner.Message {
 	if msg == nil {
 		return myrunner.Message{}
 	}
