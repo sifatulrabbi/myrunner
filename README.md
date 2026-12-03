@@ -26,7 +26,7 @@ Steps marked **[admin]** need an administrator password; steps marked **[secret]
 
 1. **[admin]** Install Apple `container` 1.7.1, either with Homebrew (`brew install container`, no admin rights if Homebrew is already installed) or with the signed `.pkg` from [apple/container releases](https://github.com/apple/container/releases/tag/1.7.1).
 2. Run `container system start` once in a terminal and accept the default kernel install. Later starts, including the one at each login, don't prompt.
-3. **[secret]** Store the runner GitHub App's private key in the login Keychain, as one base64 line, without the key appearing in any process's arguments (see the Deploy agent's setup below for why `security -i` on stdin), then delete the `.pem`:
+3. **[secret]** Make sure the runner GitHub App has the permissions listed above, including **Actions: read and write**, and that each of its installations has accepted them. Store the runner GitHub App's private key in the login Keychain, as one base64 line, without the key appearing in any process's arguments (see the Deploy agent's setup below for why `security -i` on stdin), then delete the `.pem`:
 
    ```sh
    printf 'add-generic-password -U -s myrunner-github-app -a %s -w %s\n' APP_ID "$(base64 -i app.private-key.pem)" | security -i
