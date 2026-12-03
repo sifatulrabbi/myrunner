@@ -1,0 +1,19 @@
+{
+  "ref": "refs/heads/main",
+  "inputs": null,
+  "workflow": ".github/workflows/canary.yml",
+  "repository": {
+    "id": 1482423918,
+    "name": "myrunner-canary",
+    "full_name": "sifatulrabbi/myrunner-canary",
+    "private": false,
+    "visibility": "public",
+    "fork": false,
+    "owner": {
+      "login": "sifatulrabbi"
+    }
+  },
+  "sender": {
+    "login": "sifatulrabbi"
+  }
+}
