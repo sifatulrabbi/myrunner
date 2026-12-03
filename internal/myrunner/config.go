@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -21,6 +22,7 @@ type Config struct {
 	ScaleSets []ScaleSetConfig `yaml:"scale_sets"`
 	VM        VMConfig         `yaml:"vm"`
 	Egress    EgressConfig     `yaml:"egress"`
+	Disk      DiskConfig       `yaml:"disk"`
 	StateDir  string           `yaml:"state_dir"`
 	LogLevel  string           `yaml:"log_level"`
 }
@@ -65,6 +67,12 @@ type VMConfig struct {
 	MemoryMiB int    `yaml:"-"`
 }
 
+type DiskConfig struct {
+	MinFree      string        `yaml:"min_free"`
+	CheckEvery   time.Duration `yaml:"check_every"`
+	MinFreeBytes int64         `yaml:"-"`
+}
+
 type EgressConfig struct {
 	Listen      string   `yaml:"listen"`
 	Smokescreen string   `yaml:"smokescreen"`
@@ -80,6 +88,7 @@ func LoadConfig(path string) (Config, error) {
 		GitHub:   GitHubConfig{KeychainService: "myrunner-github-app"},
 		VM:       VMConfig{Image: "myrunner-base:dev", CPUs: 1, Memory: "2G"},
 		Egress:   EgressConfig{Listen: "127.0.0.1:4750"},
+		Disk:     DiskConfig{MinFree: "30G", CheckEvery: time.Second},
 		LogLevel: "info",
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -97,6 +106,7 @@ var (
 	scaleSetName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 	allowedHost  = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
 	memorySize   = regexp.MustCompile(`^([1-9][0-9]*)([MmGg])$`)
+	minDiskCheck = 100 * time.Millisecond
 )
 
 func validate(cfg *Config) error {
@@ -140,7 +150,7 @@ func validate(cfg *Config) error {
 	if cfg.VM.CPUs < 1 {
 		fail("vm.cpus", "must be at least 1")
 	}
-	if mib, ok := parseMemory(cfg.VM.Memory); ok {
+	if mib, ok := parseMiB(cfg.VM.Memory); ok {
 		cfg.VM.MemoryMiB = mib
 	} else {
 		fail("vm.memory", "must be a size like 2G or 2048M")
@@ -159,6 +169,15 @@ func validate(cfg *Config) error {
 		if !allowedHost.MatchString(host) {
 			fail(fmt.Sprintf("egress.allowlist[%d]", i), fmt.Sprintf("%q must be a lowercase host name, optionally starting with *.", host))
 		}
+	}
+
+	if mib, ok := parseMiB(cfg.Disk.MinFree); ok {
+		cfg.Disk.MinFreeBytes = int64(mib) << 20
+	} else {
+		fail("disk.min_free", "must be a size like 30G or 512M")
+	}
+	if cfg.Disk.CheckEvery < minDiskCheck {
+		fail("disk.check_every", "must be a duration of at least "+minDiskCheck.String()+", e.g. 1s")
 	}
 
 	if !filepath.IsAbs(cfg.StateDir) {
@@ -191,7 +210,7 @@ func pathSegments(u *url.URL) []string {
 	return segments
 }
 
-func parseMemory(raw string) (int, bool) {
+func parseMiB(raw string) (int, bool) {
 	m := memorySize.FindStringSubmatch(raw)
 	if m == nil {
 		return 0, false

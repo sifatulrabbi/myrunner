@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sifatulrabbi/myrunner/internal/myrunner"
 )
@@ -59,6 +60,19 @@ func TestLoadConfigFillsDefaults(t *testing.T) {
 	if cfg.SlogLevel() != slog.LevelInfo {
 		t.Errorf("log_level %v", cfg.LogLevel)
 	}
+	if cfg.Disk.MinFreeBytes != 30<<30 || cfg.Disk.CheckEvery != time.Second {
+		t.Errorf("disk %+v, want a 30 GiB floor checked every second", cfg.Disk)
+	}
+}
+
+func TestLoadConfigParsesTheDiskFloor(t *testing.T) {
+	cfg, err := myrunner.LoadConfig(writeConfig(t, validConfig+"disk:\n  min_free: 512M\n  check_every: 5s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Disk.MinFreeBytes != 512<<20 || cfg.Disk.CheckEvery != 5*time.Second {
+		t.Errorf("disk %+v, want 512 MiB checked every 5s", cfg.Disk)
+	}
 }
 
 func TestLoadConfigParsesMemoryUnits(t *testing.T) {
@@ -102,6 +116,8 @@ func TestLoadConfigNamesTheBadField(t *testing.T) {
 		{"empty allowlist", `allowlist: [github.com, "*.actions.githubusercontent.com"]=>allowlist: []`, "egress.allowlist"},
 		{"allowlist url", `allowlist: [github.com, "*.actions.githubusercontent.com"]=>allowlist: ["https://github.com"]`, "egress.allowlist[0]"},
 		{"relative state dir", "state_dir: /var/myrunner=>state_dir: state", "state_dir"},
+		{"bad disk floor", "state_dir:=>disk:\n  min_free: 0G\nstate_dir:", "disk.min_free"},
+		{"disk checked too often", "state_dir:=>disk:\n  check_every: 10ms\nstate_dir:", "disk.check_every"},
 		{"bad log level", "state_dir:=>log_level: loud\nstate_dir:", "log_level"},
 		{"unknown field", "state_dir:=>max_runners: 3\nstate_dir:", "max_runners"},
 	} {
