@@ -62,8 +62,14 @@ func (r *Runtime) writeOverride(app deployagent.App, image string) (string, erro
 	if err := os.MkdirAll(r.stateDir, 0o700); err != nil {
 		return "", err
 	}
+	if err := os.Chmod(r.stateDir, 0o700); err != nil {
+		return "", err
+	}
 	path := filepath.Join(r.stateDir, app.Name+".compose.override.yaml")
-	return path, os.WriteFile(path, raw, 0o600)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return "", err
+	}
+	return path, os.Chmod(path, 0o600)
 }
 
 func (r *Runtime) Probe(ctx context.Context, url string) error {

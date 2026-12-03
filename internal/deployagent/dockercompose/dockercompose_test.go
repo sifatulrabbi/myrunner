@@ -174,3 +174,27 @@ func write(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestApplyKeepsItsStatePrivateEvenWhenItAlreadyExists(t *testing.T) {
+	appDir := t.TempDir()
+	write(t, filepath.Join(appDir, "compose.yaml"), "services:\n  web:\n    image: nginx\n")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	os.Mkdir(stateDir, 0o755)
+	override := filepath.Join(stateDir, "hello.compose.override.yaml")
+	write(t, override, "")
+	os.Chmod(override, 0o644)
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	dockercompose.New(stateDir).Apply(stopped, deployagent.App{Name: "hello", ComposeDir: appDir, Service: "web", EnvFile: "/srv/hello/.env"}, "nginx:1.27")
+
+	for path, want := range map[string]os.FileMode{stateDir: 0o700, override: 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s: %v, want %v", path, info.Mode().Perm(), want)
+		}
+	}
+}
