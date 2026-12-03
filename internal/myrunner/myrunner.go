@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,10 +15,18 @@ import (
 
 const (
 	maxRunnersPerScaleSet = 1
-	RunnerExitGrace       = 2 * time.Minute
-	ListenRetryDelay      = 15 * time.Second
-	RunJobInVM            = "/usr/local/sbin/myrunner-run-job"
+	runnerExitGrace       = 2 * time.Minute
+	listenRetryDelay      = 15 * time.Second
+	destroyRetryFirst     = 5 * time.Second
+	destroyRetryMax       = 2 * time.Minute
+	deregisterTimeout     = 15 * time.Second
+	runJobInVM            = "/usr/local/sbin/myrunner-run-job"
+	runnerSuffixBytes     = 4
+	outputTailLines       = 40
+	outputTailBytes       = 4 << 10
 )
+
+var ErrRunnerBusy = errors.New("runner is running a job")
 
 type GitHub interface {
 	ScaleSet(ctx context.Context, cfg ScaleSetConfig) (ScaleSet, error)
@@ -80,28 +89,32 @@ func New(cfg Config, deps Deps) *Daemon {
 	return &Daemon{cfg: cfg, deps: deps, log: deps.Logger}
 }
 
+func LongestRunnerName(scaleSet string) string {
+	return scaleSet + "-" + strings.Repeat("f", 2*runnerSuffixBytes)
+}
+
 func (d *Daemon) Run(ctx context.Context) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	var wg sync.WaitGroup
 	for _, cfg := range d.cfg.ScaleSets {
-		gh, err := d.deps.GitHub.ScaleSet(ctx, cfg)
-		if err != nil {
-			cancel(err)
-			break
+		p := &pool{
+			d:        d,
+			cfg:      cfg,
+			ctx:      ctx,
+			log:      d.log.With("scale_set", cfg.Name),
+			runners:  map[string]*ephemeralRunner{},
+			queuedAt: map[string]time.Time{},
 		}
-		d.log.Info("scale set ready", "scale_set", cfg.Name, "url", cfg.URL)
-		pool := &pool{d: d, cfg: cfg, github: gh, log: d.log.With("scale_set", cfg.Name), runners: map[string]*ephemeralRunner{}, queuedAt: map[string]time.Time{}}
-		wg.Go(func() { pool.listen(ctx) })
+		wg.Go(p.listen)
 	}
 	<-ctx.Done()
 	wg.Wait()
-	return context.Cause(ctx)
+	return ctx.Err()
 }
 
 type pool struct {
 	d      *Daemon
 	cfg    ScaleSetConfig
+	ctx    context.Context
 	github ScaleSet
 	log    *slog.Logger
 
@@ -113,30 +126,45 @@ type pool struct {
 }
 
 type ephemeralRunner struct {
-	name     string
-	job      *Job
-	jobEnded chan struct{}
-	stop     context.CancelFunc
-	stopping bool
+	name         string
+	runnerID     int64
+	job          *Job
+	jobEnded     chan struct{}
+	stop         context.CancelFunc
+	stopping     bool
+	busy         bool
+	deregistered bool
 }
 
-func (p *pool) listen(ctx context.Context) {
+func (p *pool) listen() {
 	defer p.wg.Wait()
 	for {
-		err := p.github.Listen(ctx, maxRunnersPerScaleSet, p.handle)
-		if ctx.Err() != nil {
+		err := p.listenOnce()
+		if p.ctx.Err() != nil {
 			return
 		}
-		p.log.Error("message session ended, retrying", "err", err, "retry_in", ListenRetryDelay.String())
+		p.log.Error("talking to GitHub failed, retrying", "err", err, "retry_in", listenRetryDelay.String())
 		select {
-		case <-ctx.Done():
+		case <-p.ctx.Done():
 			return
-		case <-p.d.deps.Clock.After(ListenRetryDelay):
+		case <-p.d.deps.Clock.After(listenRetryDelay):
 		}
 	}
 }
 
-func (p *pool) handle(ctx context.Context, msg Message) error {
+func (p *pool) listenOnce() error {
+	if p.github == nil {
+		gh, err := p.d.deps.GitHub.ScaleSet(p.ctx, p.cfg)
+		if err != nil {
+			return err
+		}
+		p.github = gh
+		p.log.Info("scale set ready", "url", p.cfg.URL)
+	}
+	return p.github.Listen(p.ctx, maxRunnersPerScaleSet, p.handle)
+}
+
+func (p *pool) handle(_ context.Context, msg Message) error {
 	for _, job := range msg.Assigned {
 		p.jobAccepted(job)
 	}
@@ -153,7 +181,7 @@ func (p *pool) handle(ctx context.Context, msg Message) error {
 	}
 	p.stopIdleRunnersAbove(p.desired)
 	for len(p.runners) < p.desired {
-		runCtx, stop := context.WithCancel(ctx)
+		runCtx, stop := context.WithCancel(p.ctx)
 		r := &ephemeralRunner{name: p.cfg.Name + "-" + randomSuffix(), jobEnded: make(chan struct{}), stop: stop}
 		p.runners[r.name] = r
 		p.wg.Go(func() {
@@ -174,12 +202,41 @@ func (p *pool) stopIdleRunnersAbove(desired int) {
 			excess--
 			continue
 		}
-		if r.job == nil {
-			p.log.Info("stopping idle runner, no job is assigned to it", "runner", r.name)
-			r.stopping = true
-			r.stop()
-			excess--
+		if r.job != nil || r.busy {
+			continue
 		}
+		r.stopping = true
+		excess--
+		if r.runnerID == 0 {
+			p.log.Info("stopping idle runner, no job is assigned to it", "runner", r.name)
+			r.stop()
+			continue
+		}
+		p.wg.Go(func() { p.deregisterThenStop(r) })
+	}
+}
+
+func (p *pool) deregisterThenStop(r *ephemeralRunner) {
+	p.mu.Lock()
+	runnerID := r.runnerID
+	p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), deregisterTimeout)
+	defer cancel()
+	err := p.github.RemoveRunner(ctx, runnerID)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case err == nil:
+		p.log.Info("stopping idle runner, no job is assigned to it", "runner", r.name)
+		r.deregistered = true
+		r.stop()
+	case errors.Is(err, ErrRunnerBusy):
+		p.log.Info("idle runner picked up a job, keeping it", "runner", r.name)
+		r.stopping = false
+		r.busy = true
+	default:
+		p.log.Warn("deregistering idle runner failed, keeping it for now", "runner", r.name, "err", err)
+		r.stopping = false
 	}
 }
 
@@ -237,7 +294,6 @@ func (p *pool) jobCompleted(job Job) {
 }
 
 func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
-	defer p.forget(r)
 	clock := p.d.deps.Clock
 	vms := p.d.deps.VMs
 	log := p.log.With("runner", r.name, "vm", r.name)
@@ -246,9 +302,12 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	jit, err := p.github.JITConfig(ctx, r.name)
 	if err != nil {
 		log.Error("just-in-time runner config failed", "err", err)
+		p.forget(r)
 		return
 	}
-	defer p.unregisterIfIdle(ctx, r, jit.RunnerID, log)
+	p.mu.Lock()
+	r.runnerID = jit.RunnerID
+	p.mu.Unlock()
 
 	vm, err := vms.Create(ctx, vmruntime.Spec{
 		Name:           r.name,
@@ -259,22 +318,32 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	})
 	if err != nil {
 		log.Error("VM failed to start", "err", err)
-		p.destroy(ctx, vmruntime.VM{Name: r.name}, begin, r, log)
+		p.retire(r, vmruntime.VM{Name: r.name}, begin, log)
 		return
 	}
 	log.Info("VM started", "startup", clock.Now().Sub(begin).String(), "cpus", p.d.cfg.VM.CPUs, "memory_mib", p.d.cfg.VM.MemoryMiB, "docker", p.cfg.Docker)
 
 	runCtx, stopRunner := context.WithCancel(ctx)
 	go p.stopAfterJobEnds(runCtx, stopRunner, r, log)
-	res, err := vms.Run(runCtx, vm, RunJobInVM, jit.Encoded)
+	res, err := vms.Run(runCtx, vm, strings.NewReader(jit.Encoded), runJobInVM)
 	stopRunner()
 	switch {
 	case err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled):
 		log.Error("runner failed", "err", err)
+	case err == nil && res.ExitCode != 0:
+		log.Warn("runner exited with an error", "exit_code", res.ExitCode, "output_tail", tail(res.Output))
 	case err == nil:
 		log.Info("runner exited", "exit_code", res.ExitCode)
 	}
-	p.destroy(ctx, vm, begin, r, log)
+	p.retire(r, vm, begin, log)
+}
+
+func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log *slog.Logger) {
+	if !p.destroy(vm, begin, r, log) {
+		return
+	}
+	p.forget(r)
+	p.deregisterIfUnused(r, log)
 }
 
 func (p *pool) stopAfterJobEnds(ctx context.Context, stop context.CancelFunc, r *ephemeralRunner, log *slog.Logger) {
@@ -285,30 +354,50 @@ func (p *pool) stopAfterJobEnds(ctx context.Context, stop context.CancelFunc, r 
 	}
 	select {
 	case <-ctx.Done():
-	case <-p.d.deps.Clock.After(RunnerExitGrace):
-		log.Warn("runner still running after its job ended, stopping it", "grace", RunnerExitGrace.String())
+	case <-p.d.deps.Clock.After(runnerExitGrace):
+		log.Warn("runner still running after its job ended, stopping it", "grace", runnerExitGrace.String())
 		stop()
 	}
 }
 
-func (p *pool) destroy(ctx context.Context, vm vmruntime.VM, begin time.Time, r *ephemeralRunner, log *slog.Logger) {
-	ctx = context.WithoutCancel(ctx)
-	if err := p.d.deps.VMs.Destroy(ctx, vm); err != nil {
-		log.Error("VM destroy failed", "err", err)
-		return
+func (p *pool) destroy(vm vmruntime.VM, begin time.Time, r *ephemeralRunner, log *slog.Logger) bool {
+	ctx := context.WithoutCancel(p.ctx)
+	retryIn := destroyRetryFirst
+	for {
+		err := p.d.deps.VMs.Destroy(ctx, vm)
+		if err == nil {
+			break
+		}
+		if p.ctx.Err() != nil {
+			log.Error("VM destroy failed during shutdown, leaving it for startup cleanup", "err", err)
+			return false
+		}
+		log.Error("VM destroy failed, retrying; its slot stays taken", "err", err, "retry_in", retryIn.String())
+		select {
+		case <-p.ctx.Done():
+		case <-p.d.deps.Clock.After(retryIn):
+		}
+		retryIn = min(2*retryIn, destroyRetryMax)
 	}
 	attrs := []any{"duration", p.d.deps.Clock.Now().Sub(begin).String()}
 	if job := p.jobOf(r); job != nil {
 		attrs = append(attrs, "job_id", job.ID, "repository", job.Repository)
 	}
 	log.Info("VM destroyed", attrs...)
+	return true
 }
 
-func (p *pool) unregisterIfIdle(ctx context.Context, r *ephemeralRunner, runnerID int64, log *slog.Logger) {
-	if p.jobOf(r) != nil {
+func (p *pool) deregisterIfUnused(r *ephemeralRunner, log *slog.Logger) {
+	p.mu.Lock()
+	unused := r.job == nil && !r.deregistered
+	runnerID := r.runnerID
+	p.mu.Unlock()
+	if !unused {
 		return
 	}
-	if err := p.github.RemoveRunner(context.WithoutCancel(ctx), runnerID); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), deregisterTimeout)
+	defer cancel()
+	if err := p.github.RemoveRunner(ctx, runnerID); err != nil {
 		log.Warn("removing the unused runner registration failed", "runner_id", runnerID, "err", err)
 	}
 }
@@ -335,8 +424,17 @@ func jobAttrs(job Job) []any {
 	}
 }
 
+func tail(output string) string {
+	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	out := strings.Join(lines[max(0, len(lines)-outputTailLines):], "\n")
+	if len(out) > outputTailBytes {
+		out = out[len(out)-outputTailBytes:]
+	}
+	return out
+}
+
 func randomSuffix() string {
-	b := make([]byte, 4)
+	b := make([]byte, runnerSuffixBytes)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }

@@ -40,6 +40,13 @@ func run(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	vms := applecontainer.New(applecontainer.Config{Image: cfg.VM.Image, StateDir: cfg.VMStateDir(), Logger: log})
+	for _, s := range cfg.ScaleSets {
+		if err := vms.CheckVMName(myrunner.LongestRunnerName(s.Name)); err != nil {
+			return fmt.Errorf("%s: state_dir: %w", configPath, err)
+		}
+	}
+
 	key, err := githubapp.PrivateKeyFromKeychain(ctx, cfg.GitHub.KeychainService, cfg.GitHub.AppID)
 	if err != nil {
 		return err
@@ -74,7 +81,7 @@ func run(configPath string) error {
 
 	daemon := myrunner.New(cfg, myrunner.Deps{
 		GitHub: githubscaleset.New(githubapp.App{ID: cfg.GitHub.AppID, PrivateKey: key}, owner, version, time.Now, log),
-		VMs:    applecontainer.New(applecontainer.Config{Image: cfg.VM.Image, StateDir: cfg.VMStateDir(), Logger: log}),
+		VMs:    vms,
 		Clock:  myrunner.SystemClock{},
 		Logger: log,
 	})

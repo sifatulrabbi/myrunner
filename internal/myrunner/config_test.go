@@ -88,7 +88,6 @@ func TestLoadConfigNamesTheBadField(t *testing.T) {
 		{"empty allowlist", `allowlist: [github.com, "*.actions.githubusercontent.com"]=>allowlist: []`, "egress.allowlist"},
 		{"allowlist url", `allowlist: [github.com, "*.actions.githubusercontent.com"]=>allowlist: ["https://github.com"]`, "egress.allowlist[0]"},
 		{"relative state dir", "state_dir: /var/myrunner=>state_dir: state", "state_dir"},
-		{"state dir too long for the egress socket", "state_dir: /var/myrunner=>state_dir: /Users/sifatul/Library/Application Support/myrunner/runner-host-state", "state_dir: too long"},
 		{"bad log level", "state_dir:=>log_level: loud\nstate_dir:", "log_level"},
 		{"unknown field", "state_dir:=>max_runners: 3\nstate_dir:", "max_runners"},
 	} {

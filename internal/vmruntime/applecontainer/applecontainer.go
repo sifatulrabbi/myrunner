@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -69,14 +70,21 @@ func New(cfg Config) *Runtime {
 
 var _ vmruntime.Runtime = (*Runtime)(nil)
 
+func (r *Runtime) CheckVMName(name string) error {
+	if !safeVMName.MatchString(name) {
+		return fmt.Errorf("VM name %q must start with a letter or digit and contain only letters, digits, '.', '_' and '-'", name)
+	}
+	if socket := r.egressSocketPath(name); len(socket) > maxUnixSocketPath {
+		return fmt.Errorf("VM name %q makes the egress socket path %s %d bytes, over the %d-byte unix socket limit", name, socket, len(socket), maxUnixSocketPath)
+	}
+	return nil
+}
+
 func (r *Runtime) Create(ctx context.Context, spec vmruntime.Spec) (vmruntime.VM, error) {
-	if !safeVMName.MatchString(spec.Name) {
-		return vmruntime.VM{}, fmt.Errorf("VM name %q must start with a letter or digit and contain only letters, digits, '.', '_' and '-'", spec.Name)
+	if err := r.CheckVMName(spec.Name); err != nil {
+		return vmruntime.VM{}, err
 	}
 	socket := r.egressSocketPath(spec.Name)
-	if len(socket) > maxUnixSocketPath {
-		return vmruntime.VM{}, fmt.Errorf("VM name %q makes the egress socket path %d bytes, over the %d-byte unix socket limit", spec.Name, len(socket), maxUnixSocketPath)
-	}
 	if r.hasRelay(spec.Name) {
 		return vmruntime.VM{}, fmt.Errorf("VM %s already exists", spec.Name)
 	}
@@ -119,8 +127,13 @@ func (r *Runtime) Create(ctx context.Context, spec vmruntime.Spec) (vmruntime.VM
 	return vm, nil
 }
 
-func (r *Runtime) Run(ctx context.Context, vm vmruntime.VM, argv ...string) (vmruntime.Result, error) {
-	cmd := exec.CommandContext(ctx, r.cli, append([]string{"exec", vm.Name}, argv...)...)
+func (r *Runtime) Run(ctx context.Context, vm vmruntime.VM, stdin io.Reader, argv ...string) (vmruntime.Result, error) {
+	args := []string{"exec"}
+	if stdin != nil {
+		args = append(args, "--interactive")
+	}
+	cmd := exec.CommandContext(ctx, r.cli, append(append(args, vm.Name), argv...)...)
+	cmd.Stdin = stdin
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -250,7 +263,7 @@ func (r *Runtime) abandon(ctx context.Context, vm vmruntime.VM, cause error) (vm
 
 func (r *Runtime) waitUntilReady(ctx context.Context, vm vmruntime.VM) error {
 	for {
-		res, err := r.Run(ctx, vm, "test", "-e", readyMarkerInVM)
+		res, err := r.Run(ctx, vm, nil, "test", "-e", readyMarkerInVM)
 		if err == nil && res.ExitCode == 0 {
 			return nil
 		}

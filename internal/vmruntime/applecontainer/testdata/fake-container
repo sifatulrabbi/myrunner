@@ -28,6 +28,10 @@ run)
   echo "$name"
   ;;
 exec)
+  if [ "$1" = --interactive ]; then
+    shift
+    cat > "$state/stdin-$1"
+  fi
   [ -e "$(vm_file "$1")" ] && [ ! -e "$state/never-ready" ] && exit 0
   exit 1
   ;;

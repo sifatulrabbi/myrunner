@@ -33,16 +33,6 @@ func (c Config) EgressDir() string {
 	return filepath.Join(c.StateDir, "egress")
 }
 
-const (
-	runnerNameSuffixLen  = len("-") + 8
-	egressSocketFileName = "egress.sock"
-	maxUnixSocketPath    = 103
-)
-
-func (c Config) longestEgressSocketPath(s ScaleSetConfig) int {
-	return len(filepath.Join(c.VMStateDir(), s.Name)) + runnerNameSuffixLen + len("/") + len(egressSocketFileName)
-}
-
 func (c Config) SlogLevel() slog.Level {
 	var level slog.Level
 	level.UnmarshalText([]byte(c.LogLevel))
@@ -62,7 +52,7 @@ type ScaleSetConfig struct {
 	Docker         bool   `yaml:"docker"`
 }
 
-func (s ScaleSetConfig) IsOrg() bool {
+func (s ScaleSetConfig) isOrg() bool {
 	u, err := url.Parse(s.URL)
 	return err == nil && len(pathSegments(u)) == 1
 }
@@ -138,7 +128,7 @@ func validate(cfg *Config) error {
 		if s.InstallationID <= 0 {
 			fail(field("installation_id"), "required")
 		}
-		if s.RunnerGroup != "" && !s.IsOrg() {
+		if s.RunnerGroup != "" && !s.isOrg() {
 			fail(field("runner_group"), "only org scale sets have a runner group")
 		}
 	}
@@ -172,12 +162,6 @@ func validate(cfg *Config) error {
 
 	if !filepath.IsAbs(cfg.StateDir) {
 		fail("state_dir", "must be an absolute path")
-	}
-	for _, s := range cfg.ScaleSets {
-		if n := cfg.longestEgressSocketPath(s); n > maxUnixSocketPath {
-			fail("state_dir", fmt.Sprintf("too long: scale set %s's VM egress socket path would be %d bytes, over the %d-byte unix socket limit", s.Name, n, maxUnixSocketPath))
-			break
-		}
 	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {

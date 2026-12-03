@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -17,7 +18,10 @@ import (
 	"github.com/sifatulrabbi/myrunner/internal/vmruntime"
 )
 
-const waitTimeout = 5 * time.Second
+const (
+	waitTimeout = 5 * time.Second
+	longEnough  = time.Hour
+)
 
 type harness struct {
 	t       *testing.T
@@ -46,7 +50,7 @@ func canaryConfig() myrunner.Config {
 	}
 }
 
-func start(t *testing.T, cfg myrunner.Config) *harness {
+func start(t *testing.T, cfg myrunner.Config, arrange ...func(*harness)) *harness {
 	t.Helper()
 	events := make(chan string, 100)
 	h := &harness{
@@ -54,13 +58,16 @@ func start(t *testing.T, cfg myrunner.Config) *harness {
 		cfg:     cfg,
 		events:  events,
 		github:  &fakeGitHub{events: events, scaleSets: map[string]*fakeScaleSet{}},
-		runtime: &fakeRuntime{events: events, runs: map[string]chan int{}},
+		runtime: &fakeRuntime{events: events, runs: map[string]chan vmruntime.Result{}},
 		clock:   &fakeClock{now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)},
 		logs:    &syncBuffer{},
 		done:    make(chan struct{}),
 	}
 	for _, s := range cfg.ScaleSets {
 		h.github.scaleSets[s.Name] = &fakeScaleSet{name: s.Name, events: events, messages: make(chan myrunner.Message)}
+	}
+	for _, a := range arrange {
+		a(h)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
@@ -82,6 +89,12 @@ func start(t *testing.T, cfg myrunner.Config) *harness {
 			t.Error("Run did not return after cancel")
 		}
 	})
+	return h
+}
+
+func startListening(t *testing.T, cfg myrunner.Config, arrange ...func(*harness)) *harness {
+	t.Helper()
+	h := start(t, cfg, arrange...)
 	for range cfg.ScaleSets {
 		h.expect("listen ")
 	}
@@ -127,6 +140,18 @@ func (h *harness) expectQuiet() {
 	}
 }
 
+func (h *harness) advancePastNextWait() {
+	h.t.Helper()
+	h.clock.waitForWaiter(h.t)
+	h.clock.advance(longEnough)
+}
+
+func (h *harness) runnerAssigned() string {
+	h.t.Helper()
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
+	return runnerFrom(h.expect("jit ", "create ", "run ")[0])
+}
+
 func assigned(n int) *myrunner.Statistics {
 	return &myrunner.Statistics{TotalAssignedJobs: n}
 }
@@ -148,40 +173,42 @@ func runnerFrom(ev string) string {
 	return ev[strings.LastIndex(ev, " ")+1:]
 }
 
-func TestAssignedJobRunsInAFreshVMThatReceivesOnlyTheJITConfig(t *testing.T) {
-	h := start(t, canaryConfig())
+func TestAssignedJobRunsInAFreshVMThatReceivesOnlyTheJITConfigOnStdin(t *testing.T) {
+	h := startListening(t, canaryConfig())
 
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
-	got := h.expect("jit myrunner-canary ", "create ", "run ")
-	runner := runnerFrom(got[0])
+	runner := h.runnerAssigned()
 
 	if !strings.HasPrefix(runner, "myrunner-canary-") {
 		t.Errorf("runner name %q should start with the scale set name", runner)
+	}
+	if longest := myrunner.LongestRunnerName("myrunner-canary"); len(runner) != len(longest) {
+		t.Errorf("runner name %q is not as long as %q, the name checked against the VM runtime at startup", runner, longest)
 	}
 	spec := h.runtime.spec(runner)
 	wantSpec := vmruntime.Spec{Name: runner, CPUs: 1, MemoryMiB: 2048, Docker: false, HostEgressAddr: "127.0.0.1:4750"}
 	if spec != wantSpec {
 		t.Errorf("VM spec %+v, want %+v", spec, wantSpec)
 	}
-	wantArgv := []string{"/usr/local/sbin/myrunner-run-job", "encoded-jit-for-" + runner}
-	if argv := h.runtime.argv(runner); !slices.Equal(argv, wantArgv) {
-		t.Errorf("VM ran %q, want only the JIT config passed in: %q", argv, wantArgv)
+	if argv := h.runtime.argv(runner); !slices.Equal(argv, []string{"/usr/local/sbin/myrunner-run-job"}) {
+		t.Errorf("VM ran %q, want run-job with no arguments so the JIT config stays out of host process listings", argv)
+	}
+	if stdin := h.runtime.stdin(runner); stdin != "encoded-jit-for-"+runner {
+		t.Errorf("VM got stdin %q, want only the JIT config", stdin)
 	}
 }
 
 func TestVMIsDestroyedWhenTheRunnerExitsAfterTheJob(t *testing.T) {
 	for _, result := range []string{"succeeded", "failed", "canceled"} {
 		t.Run(result, func(t *testing.T) {
-			h := start(t, canaryConfig())
-			h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
-			runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+			h := startListening(t, canaryConfig())
+			runner := h.runnerAssigned()
 			job := canaryJob(runner)
 			h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{job}})
 			h.clock.advance(90 * time.Second)
 
 			job.Result = result
 			h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Completed: []myrunner.Job{job}})
-			h.runtime.exit(runner, 0)
+			h.runtime.exit(runner, 0, "")
 
 			h.expect("destroy " + runner)
 			h.expectQuiet()
@@ -205,10 +232,28 @@ func TestVMIsDestroyedWhenTheRunnerExitsAfterTheJob(t *testing.T) {
 	}
 }
 
+func TestRunnerThatExitsNonZeroLogsTheTailOfItsOutput(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
+	var output strings.Builder
+	for i := 1; i <= 200; i++ {
+		fmt.Fprintf(&output, "runner line %d\n", i)
+	}
+
+	h.runtime.exit(runner, 3, output.String())
+
+	h.expect("destroy " + runner)
+	h.logs.wait(t, "runner exited with an error")
+	entry := h.logs.find(t, "runner exited with an error")
+	tail, _ := entry["output_tail"].(string)
+	if entry["exit_code"] != float64(3) || !strings.Contains(tail, "runner line 200") || strings.Contains(tail, "runner line 1\n") {
+		t.Errorf("logged %v, want exit code 3 and only the tail of the output", entry)
+	}
+}
+
 func TestJobStartedLogsHowLongTheJobWasQueuedUsingTheQueueTimeFromItsAssignment(t *testing.T) {
-	h := start(t, canaryConfig())
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
-	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
 	started := myrunner.Job{ID: "job-1", RunnerName: runner}
 	h.clock.advance(5 * time.Second)
 
@@ -221,7 +266,7 @@ func TestJobStartedLogsHowLongTheJobWasQueuedUsingTheQueueTimeFromItsAssignment(
 }
 
 func TestJobStartedOmitsTheQueueTimeWhenItIsUnknown(t *testing.T) {
-	h := start(t, canaryConfig())
+	h := startListening(t, canaryConfig())
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
 	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
 
@@ -233,21 +278,52 @@ func TestJobStartedOmitsTheQueueTimeWhenItIsUnknown(t *testing.T) {
 	}
 }
 
-func TestJobCancelledBeforeARunnerPicksItUpDestroysTheIdleVM(t *testing.T) {
-	h := start(t, canaryConfig())
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
-	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+func cancelledBeforePickup() myrunner.Message {
 	cancelled := canaryJob("")
 	cancelled.Result = "canceled"
+	return myrunner.Message{Statistics: assigned(0), Completed: []myrunner.Job{cancelled}}
+}
 
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Completed: []myrunner.Job{cancelled}})
+func TestJobCancelledBeforeARunnerPicksItUpDeregistersTheIdleRunnerThenDestroysItsVM(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
 
-	h.expect("destroy "+runner, "remove-runner ")
+	h.deliver("myrunner-canary", cancelledBeforePickup())
+
+	h.expect("remove-runner "+h.scaleSet("myrunner-canary").runnerID(runner), "destroy "+runner)
+	h.expectQuiet()
+}
+
+func TestIdleRunnerThatGitHubSaysIsBusyKeepsRunning(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
+	h.scaleSet("myrunner-canary").failRemove(fmt.Errorf("remove runner: %w", myrunner.ErrRunnerBusy))
+
+	h.deliver("myrunner-canary", cancelledBeforePickup())
+	h.expect("remove-runner ")
+	h.expectQuiet()
+
+	job := canaryJob(runner)
+	job.Result = "succeeded"
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Started: []myrunner.Job{job}, Completed: []myrunner.Job{job}})
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+	h.expectQuiet()
+}
+
+func TestIdleRunnerIsLeftRunningWhenDeregistrationFails(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	h.runnerAssigned()
+	h.scaleSet("myrunner-canary").failRemove(errors.New("GitHub is down"))
+
+	h.deliver("myrunner-canary", cancelledBeforePickup())
+
+	h.expect("remove-runner ")
 	h.expectQuiet()
 }
 
 func TestCancelledJobsVMIsDestroyedEvenIfTheRunnerHangs(t *testing.T) {
-	h := start(t, canaryConfig())
+	h := startListening(t, canaryConfig())
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
 	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
 	job := canaryJob(runner)
@@ -256,13 +332,13 @@ func TestCancelledJobsVMIsDestroyedEvenIfTheRunnerHangs(t *testing.T) {
 	job.Result = "canceled"
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Completed: []myrunner.Job{job}})
 	h.expectQuiet()
-	h.clock.advance(myrunner.RunnerExitGrace)
+	h.advancePastNextWait()
 
 	h.expect("destroy " + runner)
 }
 
 func TestVMThatFailsToStartIsDestroyedAndItsRunnerUnregistered(t *testing.T) {
-	h := start(t, canaryConfig())
+	h := startListening(t, canaryConfig())
 	h.runtime.failCreate(errors.New("boot failed"))
 
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
@@ -276,18 +352,37 @@ func TestVMThatFailsToStartIsDestroyedAndItsRunnerUnregistered(t *testing.T) {
 	h.logs.wait(t, "VM failed to start")
 }
 
-func TestRunnerThatExitsWithoutAJobIsUnregistered(t *testing.T) {
-	h := start(t, canaryConfig())
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
-	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+func TestVMThatFailsToBeDestroyedIsRetriedAndKeepsItsSlotUntilItIsGone(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	h.runtime.failDestroy(2)
+	runner := h.runnerAssigned()
 
-	h.runtime.exit(runner, 1)
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+	h.expectQuiet()
+
+	h.advancePastNextWait()
+	h.expect("destroy " + runner)
+	h.advancePastNextWait()
+	h.expect("destroy "+runner, "remove-runner ")
+	h.logs.wait(t, "VM destroyed")
+
+	h.deliver("myrunner-canary", myrunner.Message{})
+	h.expect("jit ", "create ", "run ")
+}
+
+func TestRunnerThatExitsWithoutAJobIsUnregistered(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
+
+	h.runtime.exit(runner, 1, "")
 
 	h.expect("destroy "+runner, "remove-runner "+h.scaleSet("myrunner-canary").runnerID(runner))
 }
 
 func TestAScaleSetRunsOneJobAtATime(t *testing.T) {
-	h := start(t, canaryConfig())
+	h := startListening(t, canaryConfig())
 
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(3)})
 	h.expect("jit ", "create ", "run ")
@@ -300,11 +395,11 @@ func TestAScaleSetRunsOneJobAtATime(t *testing.T) {
 }
 
 func TestQueuedJobGetsARunnerOnTheNextPollAfterThePreviousVMIsGone(t *testing.T) {
-	h := start(t, canaryConfig())
+	h := startListening(t, canaryConfig())
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(2)})
 	first := runnerFrom(h.expect("jit ", "create ", "run ")[0])
 
-	h.runtime.exit(first, 0)
+	h.runtime.exit(first, 0, "")
 	h.expect("destroy "+first, "remove-runner ")
 	h.deliver("myrunner-canary", myrunner.Message{})
 
@@ -314,14 +409,13 @@ func TestQueuedJobGetsARunnerOnTheNextPollAfterThePreviousVMIsGone(t *testing.T)
 	}
 }
 
-func TestShutdownDestroysTheRunningVM(t *testing.T) {
-	h := start(t, canaryConfig())
-	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
-	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+func TestShutdownDestroysTheRunningVMAndBoundsItsDeregistration(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
 
 	h.cancel()
 
-	h.expect("destroy " + runner)
+	h.expect("destroy "+runner, "remove-runner ")
 	select {
 	case <-h.done:
 		if !errors.Is(h.runErr, context.Canceled) {
@@ -330,12 +424,15 @@ func TestShutdownDestroysTheRunningVM(t *testing.T) {
 	case <-time.After(waitTimeout):
 		t.Fatal("Run did not return")
 	}
+	if d := h.scaleSet("myrunner-canary").lastRemoveDeadline(); d <= 0 || d > 30*time.Second {
+		t.Errorf("deregistration on shutdown had %v left, want a short deadline so a service stop does not stall", d)
+	}
 }
 
 func TestEveryConfiguredScaleSetIsRegistered(t *testing.T) {
 	cfg := canaryConfig()
 	cfg.ScaleSets = append(cfg.ScaleSets, myrunner.ScaleSetConfig{Name: "dahuki-labs", URL: "https://github.com/dahuki-labs", InstallationID: 188713248, RunnerGroup: "Default", Docker: true})
-	h := start(t, cfg)
+	h := startListening(t, cfg)
 
 	h.deliver("myrunner-canary", myrunner.Message{})
 	h.deliver("dahuki-labs", myrunner.Message{Statistics: assigned(1)})
@@ -349,13 +446,25 @@ func TestEveryConfiguredScaleSetIsRegistered(t *testing.T) {
 	}
 }
 
+func TestScaleSetThatGitHubCannotRegisterAtStartupIsRetriedAfterABackoff(t *testing.T) {
+	h := start(t, canaryConfig(), func(h *harness) { h.github.failLookups(1) })
+	h.expect("lookup-failed myrunner-canary")
+	h.expectQuiet()
+
+	h.advancePastNextWait()
+
+	h.expect("listen myrunner-canary")
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+	h.expect("jit ")
+}
+
 func TestListenerThatFailsIsRestartedAfterABackoff(t *testing.T) {
-	h := start(t, canaryConfig())
+	h := startListening(t, canaryConfig())
 	ss := h.scaleSet("myrunner-canary")
 	ss.failListen(errors.New("session conflict"))
 	h.expectQuiet()
 
-	h.clock.advance(myrunner.ListenRetryDelay)
+	h.advancePastNextWait()
 
 	h.expect("listen myrunner-canary")
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
@@ -366,15 +475,28 @@ type fakeGitHub struct {
 	events    chan string
 	scaleSets map[string]*fakeScaleSet
 
-	mu         sync.Mutex
-	registered []myrunner.ScaleSetConfig
+	mu             sync.Mutex
+	registered     []myrunner.ScaleSetConfig
+	lookupFailures int
 }
 
 func (g *fakeGitHub) ScaleSet(_ context.Context, cfg myrunner.ScaleSetConfig) (myrunner.ScaleSet, error) {
 	g.mu.Lock()
+	if g.lookupFailures > 0 {
+		g.lookupFailures--
+		g.mu.Unlock()
+		g.events <- "lookup-failed " + cfg.Name
+		return nil, errors.New("GitHub is unreachable")
+	}
 	g.registered = append(g.registered, cfg)
 	g.mu.Unlock()
 	return g.scaleSets[cfg.Name], nil
+}
+
+func (g *fakeGitHub) failLookups(n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lookupFailures = n
 }
 
 func (g *fakeGitHub) registeredConfigs() []myrunner.ScaleSetConfig {
@@ -388,10 +510,12 @@ type fakeScaleSet struct {
 	events   chan string
 	messages chan myrunner.Message
 
-	mu        sync.Mutex
-	max       int
-	runnerIDs map[string]int64
-	listenErr chan error
+	mu             sync.Mutex
+	max            int
+	runnerIDs      map[string]int64
+	listenErr      chan error
+	removeErr      error
+	removeDeadline time.Duration
 }
 
 func (s *fakeScaleSet) Listen(ctx context.Context, maxRunners int, handle func(context.Context, myrunner.Message) error) error {
@@ -435,9 +559,29 @@ func (s *fakeScaleSet) JITConfig(_ context.Context, runnerName string) (myrunner
 	return myrunner.JITConfig{RunnerID: id, Encoded: "encoded-jit-for-" + runnerName}, nil
 }
 
-func (s *fakeScaleSet) RemoveRunner(_ context.Context, runnerID int64) error {
+func (s *fakeScaleSet) RemoveRunner(ctx context.Context, runnerID int64) error {
+	s.mu.Lock()
+	err := s.removeErr
+	s.removeErr = nil
+	s.removeDeadline = 0
+	if deadline, ok := ctx.Deadline(); ok {
+		s.removeDeadline = time.Until(deadline)
+	}
+	s.mu.Unlock()
 	s.events <- fmt.Sprintf("remove-runner %d", runnerID)
-	return nil
+	return err
+}
+
+func (s *fakeScaleSet) failRemove(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.removeErr = err
+}
+
+func (s *fakeScaleSet) lastRemoveDeadline() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removeDeadline
 }
 
 func (s *fakeScaleSet) runnerID(runnerName string) string {
@@ -455,11 +599,13 @@ func (s *fakeScaleSet) maxRunners() int {
 type fakeRuntime struct {
 	events chan string
 
-	mu        sync.Mutex
-	createErr error
-	specs     map[string]vmruntime.Spec
-	argvs     map[string][]string
-	runs      map[string]chan int
+	mu              sync.Mutex
+	createErr       error
+	destroyFailures int
+	specs           map[string]vmruntime.Spec
+	argvs           map[string][]string
+	stdins          map[string]string
+	runs            map[string]chan vmruntime.Result
 }
 
 func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.VM, error) {
@@ -468,7 +614,7 @@ func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.
 		r.specs = map[string]vmruntime.Spec{}
 	}
 	r.specs[spec.Name] = spec
-	r.runs[spec.Name] = make(chan int, 1)
+	r.runs[spec.Name] = make(chan vmruntime.Result, 1)
 	err := r.createErr
 	r.mu.Unlock()
 	r.events <- "create " + spec.Name
@@ -478,25 +624,40 @@ func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.
 	return vmruntime.VM{Name: spec.Name}, nil
 }
 
-func (r *fakeRuntime) Run(ctx context.Context, vm vmruntime.VM, argv ...string) (vmruntime.Result, error) {
+func (r *fakeRuntime) Run(ctx context.Context, vm vmruntime.VM, stdin io.Reader, argv ...string) (vmruntime.Result, error) {
+	var in []byte
+	if stdin != nil {
+		in, _ = io.ReadAll(stdin)
+	}
 	r.mu.Lock()
 	if r.argvs == nil {
 		r.argvs = map[string][]string{}
+		r.stdins = map[string]string{}
 	}
 	r.argvs[vm.Name] = argv
+	r.stdins[vm.Name] = string(in)
 	exit := r.runs[vm.Name]
 	r.mu.Unlock()
 	r.events <- "run " + vm.Name
 	select {
-	case code := <-exit:
-		return vmruntime.Result{ExitCode: code}, nil
+	case res := <-exit:
+		return res, nil
 	case <-ctx.Done():
 		return vmruntime.Result{}, ctx.Err()
 	}
 }
 
 func (r *fakeRuntime) Destroy(_ context.Context, vm vmruntime.VM) error {
+	r.mu.Lock()
+	fail := r.destroyFailures > 0
+	if fail {
+		r.destroyFailures--
+	}
+	r.mu.Unlock()
 	r.events <- "destroy " + vm.Name
+	if fail {
+		return errors.New("container delete failed")
+	}
 	return nil
 }
 
@@ -510,10 +671,16 @@ func (r *fakeRuntime) failCreate(err error) {
 	r.createErr = err
 }
 
-func (r *fakeRuntime) exit(name string, code int) {
+func (r *fakeRuntime) failDestroy(times int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.runs[name] <- code
+	r.destroyFailures = times
+}
+
+func (r *fakeRuntime) exit(name string, code int, output string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runs[name] <- vmruntime.Result{ExitCode: code, Output: output}
 }
 
 func (r *fakeRuntime) spec(name string) vmruntime.Spec {
@@ -526,6 +693,12 @@ func (r *fakeRuntime) argv(name string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.argvs[name]
+}
+
+func (r *fakeRuntime) stdin(name string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stdins[name]
 }
 
 type fakeClock struct {
@@ -551,6 +724,23 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 	ch := make(chan time.Time, 1)
 	c.waiters = append(c.waiters, waiter{at: c.now.Add(d), ch: ch})
 	return ch
+}
+
+func (c *fakeClock) waitForWaiter(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(waitTimeout)
+	for {
+		c.mu.Lock()
+		n := len(c.waiters)
+		c.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing is waiting on the clock")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (c *fakeClock) advance(d time.Duration) {
