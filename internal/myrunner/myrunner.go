@@ -344,7 +344,6 @@ func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log 
 	if !p.destroy(vm, begin, r, log) {
 		return
 	}
-	p.d.egressVMGone(r)
 	p.forget(r)
 	p.deregisterIfUnused(r, log)
 }
@@ -382,6 +381,7 @@ func (p *pool) destroy(vm vmruntime.VM, begin time.Time, r *ephemeralRunner, log
 		}
 		retryIn = min(2*retryIn, destroyRetryMax)
 	}
+	p.d.egressVMGone(r)
 	attrs := []any{"duration", p.d.deps.Clock.Now().Sub(begin).String()}
 	if job := p.jobOf(r); job != nil {
 		attrs = append(attrs, "job_id", job.ID, "repository", job.Repository)

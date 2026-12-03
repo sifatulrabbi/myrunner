@@ -1,10 +1,15 @@
 package myrunner
 
 import (
+	"errors"
 	"net"
 	"sync"
 	"time"
 )
+
+const maxHeldEgressRefusals = 256
+
+var errEgressVMGone = errors.New("the VM was destroyed")
 
 type egressRefusal struct {
 	at                          time.Time
@@ -14,7 +19,9 @@ type egressRefusal struct {
 type egressVM struct {
 	pool    *pool
 	runner  *ephemeralRunner
-	pending []egressRefusal
+	held    []egressRefusal
+	dropped int
+	gone    bool
 }
 
 type egressSources struct {
@@ -28,18 +35,21 @@ func newEgressSources() *egressSources {
 }
 
 func (p *pool) dialEgress(r *ephemeralRunner) func() (net.Conn, error) {
+	e := p.d.egress
+	vm := &egressVM{pool: p, runner: r}
+	e.mu.Lock()
+	e.byRunner[r] = vm
+	e.mu.Unlock()
 	return func() (net.Conn, error) {
 		conn, err := net.Dial("tcp", p.d.cfg.Egress.Listen)
 		if err != nil {
 			return nil, err
 		}
-		e := p.d.egress
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		vm := e.byRunner[r]
-		if vm == nil {
-			vm = &egressVM{pool: p, runner: r}
-			e.byRunner[r] = vm
+		if vm.gone {
+			conn.Close()
+			return nil, errEgressVMGone
 		}
 		e.bySource[conn.LocalAddr().String()] = vm
 		return conn, nil
@@ -56,32 +66,29 @@ func (d *Daemon) EgressRefused(source, destination, reason string) {
 		d.logRefusal(refusal, nil, nil, false)
 		return
 	}
-	job := vm.pool.jobOf(vm.runner)
-	if job == nil {
-		vm.pending = append(vm.pending, refusal)
+	if job := vm.pool.jobOf(vm.runner); job != nil {
+		d.logRefusal(refusal, vm, job, false)
 		return
 	}
-	d.logRefusal(refusal, vm, job, false)
+	if len(vm.held) == maxHeldEgressRefusals {
+		vm.dropped++
+		return
+	}
+	vm.held = append(vm.held, refusal)
 }
 
 func (d *Daemon) egressJobKnown(r *ephemeralRunner) {
-	d.flushEgressRefusals(r, false)
-}
-
-func (d *Daemon) egressVMGone(r *ephemeralRunner) {
-	d.flushEgressRefusals(r, true)
 	e := d.egress
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for source, vm := range e.bySource {
-		if vm.runner == r {
-			delete(e.bySource, source)
+	if vm := e.byRunner[r]; vm != nil {
+		if job := vm.pool.jobOf(r); job != nil {
+			d.flushHeldRefusals(vm, job)
 		}
 	}
-	delete(e.byRunner, r)
 }
 
-func (d *Daemon) flushEgressRefusals(r *ephemeralRunner, gone bool) {
+func (d *Daemon) egressVMGone(r *ephemeralRunner) {
 	e := d.egress
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -89,23 +96,43 @@ func (d *Daemon) flushEgressRefusals(r *ephemeralRunner, gone bool) {
 	if vm == nil {
 		return
 	}
-	job := vm.pool.jobOf(r)
-	if job == nil && !gone {
-		return
+	d.flushHeldRefusals(vm, vm.pool.jobOf(r))
+	vm.gone = true
+	for source, owner := range e.bySource {
+		if owner == vm {
+			delete(e.bySource, source)
+		}
 	}
-	for _, refusal := range vm.pending {
-		d.logRefusal(refusal, vm, job, true)
-	}
-	vm.pending = nil
+	delete(e.byRunner, r)
 }
 
-func (d *Daemon) logRefusal(refusal egressRefusal, vm *egressVM, job *Job, deferred bool) {
+func (d *Daemon) flushHeldRefusals(vm *egressVM, job *Job) {
+	for _, refusal := range vm.held {
+		d.logRefusal(refusal, vm, job, true)
+	}
+	vm.held = nil
+	if vm.dropped == 0 {
+		return
+	}
+	attrs := append(vmAttrs(vm), "dropped", vm.dropped)
+	if job != nil {
+		attrs = append(attrs, jobAttrs(*job)...)
+	}
+	d.log.Warn("egress refusals dropped", attrs...)
+	vm.dropped = 0
+}
+
+func vmAttrs(vm *egressVM) []any {
+	return []any{"scale_set", vm.pool.cfg.Name, "runner", vm.runner.name, "vm", vm.runner.name}
+}
+
+func (d *Daemon) logRefusal(refusal egressRefusal, vm *egressVM, job *Job, held bool) {
 	attrs := []any{"destination", refusal.destination, "reason", refusal.reason, "source", refusal.source}
-	if deferred {
+	if held {
 		attrs = append(attrs, "refused_at", refusal.at)
 	}
 	if vm != nil {
-		attrs = append(attrs, "scale_set", vm.pool.cfg.Name, "runner", vm.runner.name, "vm", vm.runner.name)
+		attrs = append(attrs, vmAttrs(vm)...)
 	}
 	if job != nil {
 		attrs = append(attrs, jobAttrs(*job)...)

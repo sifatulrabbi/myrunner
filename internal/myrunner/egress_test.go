@@ -106,6 +106,50 @@ func TestARefusalFromAVMWhoseJobNeverStartedIsLoggedWhenTheVMIsDestroyed(t *test
 	}
 }
 
+func TestRefusalsHeldForAVMAreCappedAndTheDroppedCountIsLogged(t *testing.T) {
+	cfg := canaryConfig()
+	listenAsEgressProxy(t, &cfg)
+	h := startListening(t, cfg)
+	runner := h.runnerAssigned()
+	source := dialEgressFrom(t, h, runner)
+	for range 300 {
+		h.daemon.EgressRefused(source, "unlisted.example:443", "default rule policy used")
+	}
+
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+
+	h.logs.wait(t, "egress refusals dropped")
+	if dropped := h.logs.find(t, "egress refusals dropped"); dropped["dropped"] != float64(44) || dropped["vm"] != runner {
+		t.Errorf("egress refusals dropped %v, want 44 dropped for %s", dropped, runner)
+	}
+	logged := 0
+	for _, entry := range h.logs.entries() {
+		if entry["msg"] == "egress refused" {
+			logged++
+		}
+	}
+	if logged != 256 {
+		t.Errorf("logged %d held refusals, want 256", logged)
+	}
+}
+
+func TestAVMCannotOpenEgressConnectionsOnceItIsDestroyed(t *testing.T) {
+	cfg := canaryConfig()
+	listenAsEgressProxy(t, &cfg)
+	h := startListening(t, cfg)
+	runner := h.runnerAssigned()
+	dial := h.runtime.spec(runner).DialEgress
+	h.runtime.exit(runner, 0, "")
+	h.expect("destroy " + runner)
+	h.logs.wait(t, "VM destroyed")
+
+	if conn, err := dial(); err == nil {
+		conn.Close()
+		t.Fatal("a destroyed VM opened an egress connection")
+	}
+}
+
 func TestARefusedEgressConnectionFromNoKnownVMIsStillLoggedWithItsSource(t *testing.T) {
 	cfg := canaryConfig()
 	listenAsEgressProxy(t, &cfg)
