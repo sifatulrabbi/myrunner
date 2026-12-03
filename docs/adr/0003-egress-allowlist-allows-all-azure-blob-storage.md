@@ -10,4 +10,5 @@ The runner uploads **Job** logs, step summaries, artifacts and caches to Azure b
 ## Consequences
 
 - A **Job** can upload anything to any Azure storage account it has a SAS token or key for.
+- A **Job** can also download from any Azure storage account, including public containers anyone can create, so tools and commands can come in this way as well as data going out.
 - If keeping secrets in becomes a goal, the **Egress allowlist** is not the tool: it needs a proxy that inspects TLS, or **Jobs** that never hold secrets worth taking.
