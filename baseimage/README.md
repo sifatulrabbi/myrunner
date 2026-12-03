@@ -11,6 +11,8 @@ container builder delete --force
 
 The builder VM uses 2 CPUs and 2 GB while it runs, so delete it after building.
 
+Releases build the same Containerfile with `docker buildx` on a GitHub-hosted linux/arm64 runner and push it to `ghcr.io/sifatulrabbi/myrunner-base:<tag>`; the install script pulls it by digest (see the root README).
+
 ## What is in it
 
 - Debian trixie, pinned by digest, with apt pinned to a `snapshot.debian.org` date (`DEBIAN_SNAPSHOT`). To update, bump both together.
