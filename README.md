@@ -13,6 +13,23 @@ Start with [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr).
 
 The canary is [sifatulrabbi/myrunner-canary](https://github.com/sifatulrabbi/myrunner-canary): `gh workflow run canary.yml -R sifatulrabbi/myrunner-canary` runs one Job on the `myrunner-canary` Scale set.
 
+### Trusted triggers
+
+Only a **Trusted trigger** runs a Job. The gate (`cmd/trigger-gate`) is baked into the base image and runs as the runner's job-started hook, before the first workflow step, so no repository can change or skip it. It reads the event the runner was given and allows only:
+
+| Event | Allowed when |
+| --- | --- |
+| `pull_request` | into `main`, from a branch of the same repository (head repo id equals base repo id) |
+| `push` | to `refs/heads/main` |
+| `workflow_dispatch` | on `refs/heads/main` |
+
+Everything else fails the Job with an error naming the refused trigger: fork pull requests, pull requests into other branches, pushes to other branches or tags, dispatches on other refs, `pull_request_target`, `workflow_run`, `schedule`, `issue_comment`, and any event whose payload it cannot read. A dispatch is limited to `main` because a branch already gets CI through a pull request into `main`; allowing dispatch on any ref would run code that no pull request has shown.
+
+Two more layers:
+
+- In each opted-in public repo and in the `dahuki-labs` org, set Settings, Actions, General, "Approval for running fork pull request workflows from contributors" to "Require approval for all external contributors". A fork pull request then waits for a maintainer before GitHub even queues its Job.
+- If the gate is ever shown to be bypassable, set `private_repos_only: true` on a **Scale set** in the config. The gate then also refuses every Job whose event says the repository is public. The check lives in the gate, per Job, rather than in a GitHub API call at startup, because an org **Scale set** serves repos that are created or made public after myrunner starts, and the event's `repository.private` is what GitHub says about the repo at the moment the Job was queued.
+
 ## Deploy agent
 
 The **Deploy agent** (`cmd/deploy-agent`) runs on a **Deploy target**. It polls GitHub Deployments outbound for the repos and environments in its config, pulls the image each new **Deployment** names, restarts the app with the compose file and env file that live on the **Deploy target**, checks its health, and reports `in_progress`, then `success` or `failure` as Deployment statuses. See [ADR 0001](docs/adr/0001-deploy-targets-pull-deployments.md).

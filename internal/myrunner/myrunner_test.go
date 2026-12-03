@@ -219,6 +219,18 @@ func TestAssignedJobRunsInAFreshVMThatReceivesOnlyTheJITConfigOnStdin(t *testing
 	}
 }
 
+func TestPrivateReposOnlyScaleSetHooksTheGateThatRefusesPublicRepos(t *testing.T) {
+	cfg := canaryConfig()
+	cfg.ScaleSets[0].PrivateReposOnly = true
+	h := startListening(t, cfg)
+
+	runner := h.runnerAssigned()
+
+	if argv := h.runtime.argv(runner); !slices.Equal(argv, []string{"/usr/local/sbin/myrunner-run-job", "--private-repos-only"}) {
+		t.Errorf("VM ran %q, want run-job with --private-repos-only", argv)
+	}
+}
+
 func TestVMIsDestroyedWhenTheRunnerExitsAfterTheJob(t *testing.T) {
 	for _, result := range []string{"succeeded", "failed", "canceled"} {
 		t.Run(result, func(t *testing.T) {
