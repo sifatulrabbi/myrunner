@@ -389,7 +389,7 @@ func (p *pool) destroy(vm vmruntime.VM, begin time.Time, r *ephemeralRunner, log
 
 func (p *pool) deregisterIfUnused(r *ephemeralRunner, log *slog.Logger) {
 	p.mu.Lock()
-	unused := r.job == nil && !r.deregistered
+	unused := r.job == nil && !r.busy && !r.deregistered
 	runnerID := r.runnerID
 	p.mu.Unlock()
 	if !unused {
