@@ -341,35 +341,38 @@ func TestAppliesTheNextDeploymentAfterAnAppliedOne(t *testing.T) {
 }
 
 func TestRunPollsOnEachAppsInterval(t *testing.T) {
-	gh := newFakeGitHub()
-	rt := &fakeRuntime{healthyAt: 1}
-	clock := &fakeClock{now: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
+	start := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: start}
 	ctx, cancel := context.WithCancel(context.Background())
-	polls := 0
-	agent := deployagent.New([]deployagent.App{helloApp()}, &countingGitHub{fakeGitHub: gh, onList: func() {
-		polls++
-		if polls == 2 {
-			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"})
-		}
-		if polls == 4 {
+	fast, slow := helloApp(), helloApp()
+	fast.PollInterval = 10 * time.Second
+	slow.Name, slow.Repo, slow.PollInterval = "api", "sifatulrabbi/api", 25*time.Second
+	polled := map[string][]time.Duration{}
+	gh := &countingGitHub{fakeGitHub: newFakeGitHub(), onList: func(repo string) {
+		polled[repo] = append(polled[repo], clock.now.Sub(start))
+		if clock.now.Sub(start) >= time.Minute {
 			cancel()
 		}
-	}}, rt, clock, nil)
+	}}
 
-	agent.Run(ctx)
+	deployagent.New([]deployagent.App{fast, slow}, gh, &fakeRuntime{}, clock, nil).Run(ctx)
 
-	if !slices.Equal(rt.applied, []string{"sifatulrabbi/hello:1.0.0"}) {
-		t.Fatalf("applied %v", rt.applied)
+	s := time.Second
+	if want := []time.Duration{0, 10 * s, 20 * s, 30 * s, 40 * s, 50 * s, 60 * s}; !slices.Equal(polled[fast.Repo], want) {
+		t.Errorf("%s polled at %v, want %v", fast.Repo, polled[fast.Repo], want)
+	}
+	if want := []time.Duration{0, 25 * s, 50 * s}; !slices.Equal(polled[slow.Repo], want) {
+		t.Errorf("%s polled at %v, want %v", slow.Repo, polled[slow.Repo], want)
 	}
 }
 
 type countingGitHub struct {
 	*fakeGitHub
-	onList func()
+	onList func(repo string)
 }
 
 func (c *countingGitHub) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
-	c.onList()
+	c.onList(repo)
 	return c.fakeGitHub.ListDeployments(ctx, repo, environment)
 }
 
