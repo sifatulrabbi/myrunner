@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -21,6 +22,8 @@ type Deployment struct {
 	ID          int64
 	Environment string
 	Image       string
+	Ref         string
+	Creator     string
 }
 
 type Status struct {
@@ -39,6 +42,8 @@ type App struct {
 	Repo            string        `yaml:"repo"`
 	ImageRepository string        `yaml:"image_repository"`
 	RequireDigest   bool          `yaml:"require_digest"`
+	AllowedCreators []string      `yaml:"allowed_creators"`
+	AllowedRefs     []string      `yaml:"allowed_refs"`
 	Environment     string        `yaml:"environment"`
 	ComposeDir      string        `yaml:"compose_dir"`
 	Service         string        `yaml:"service"`
@@ -133,6 +138,12 @@ func (a *Agent) poll(ctx context.Context, app App) {
 }
 
 func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logger) Status {
+	if !allowed(app.AllowedCreators, d.Creator) {
+		return failed(log, "creator not allowed", fmt.Errorf("creator %q is not in allowed_creators", d.Creator))
+	}
+	if !allowed(app.AllowedRefs, d.Ref) {
+		return failed(log, "ref not allowed", fmt.Errorf("ref %q is not in allowed_refs", d.Ref))
+	}
 	if !validImage(d.Image) {
 		return failed(log, "invalid payload.image", fmt.Errorf("payload.image %q is not a valid image reference", d.Image))
 	}
@@ -151,6 +162,10 @@ func (a *Agent) apply(ctx context.Context, app App, d Deployment, log *slog.Logg
 		return failed(log, "health check failed", err)
 	}
 	return Status{State: Success, Description: "Running " + d.Image}
+}
+
+func allowed(allowlist []string, value string) bool {
+	return len(allowlist) == 0 || slices.Contains(allowlist, value)
 }
 
 func failed(log *slog.Logger, phrase string, err error) Status {

@@ -62,7 +62,7 @@ func newFakeGitHubAPI(t *testing.T, c *clock) *fakeGitHubAPI {
 		f.requireToken(r)
 		f.lastQuery = r.URL.RawQuery
 		io.WriteString(w, `[
-			{"id": 9, "environment": "production", "payload": "{\"image\":\"ghcr.io/sifatulrabbi/hello@sha256:abc\"}"},
+			{"id": 9, "environment": "production", "ref": "main", "creator": {"login": "github-actions[bot]"}, "payload": "{\"image\":\"ghcr.io/sifatulrabbi/hello@sha256:abc\"}"},
 			{"id": 7, "environment": "production", "payload": {"image": "sifatulrabbi/hello:1.0.0"}},
 			{"id": 5, "environment": "production", "payload": ""}
 		]`)
@@ -169,7 +169,7 @@ func TestInstallationTokenIsReusedUntilNearExpiryThenRefreshed(t *testing.T) {
 	}
 }
 
-func TestListDeploymentsReadsTheImageFromThePayload(t *testing.T) {
+func TestListDeploymentsReadsImageRefAndCreator(t *testing.T) {
 	c := &clock{now: time.Now()}
 	api := newFakeGitHubAPI(t, c)
 
@@ -182,7 +182,7 @@ func TestListDeploymentsReadsTheImageFromThePayload(t *testing.T) {
 		t.Errorf("query %q does not filter by environment", api.lastQuery)
 	}
 	want := []deployagent.Deployment{
-		{ID: 9, Environment: "production", Image: "ghcr.io/sifatulrabbi/hello@sha256:abc"},
+		{ID: 9, Environment: "production", Image: "ghcr.io/sifatulrabbi/hello@sha256:abc", Ref: "main", Creator: "github-actions[bot]"},
 		{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0"},
 		{ID: 5, Environment: "production", Image: ""},
 	}

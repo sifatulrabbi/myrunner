@@ -83,9 +83,13 @@ func (c *Client) installationToken(ctx context.Context) (string, error) {
 
 func (c *Client) ListDeployments(ctx context.Context, repo, environment string) ([]deployagent.Deployment, error) {
 	var out []struct {
-		ID          int64           `json:"id"`
-		Environment string          `json:"environment"`
-		Payload     json.RawMessage `json:"payload"`
+		ID          int64  `json:"id"`
+		Environment string `json:"environment"`
+		Ref         string `json:"ref"`
+		Creator     struct {
+			Login string `json:"login"`
+		} `json:"creator"`
+		Payload json.RawMessage `json:"payload"`
 	}
 	query := url.Values{"environment": {environment}, "per_page": {"10"}}
 	if err := c.authed(ctx, http.MethodGet, "/repos/"+repo+"/deployments?"+query.Encode(), nil, &out); err != nil {
@@ -93,7 +97,7 @@ func (c *Client) ListDeployments(ctx context.Context, repo, environment string) 
 	}
 	list := make([]deployagent.Deployment, 0, len(out))
 	for _, d := range out {
-		list = append(list, deployagent.Deployment{ID: d.ID, Environment: d.Environment, Image: imageFrom(d.Payload)})
+		list = append(list, deployagent.Deployment{ID: d.ID, Environment: d.Environment, Image: imageFrom(d.Payload), Ref: d.Ref, Creator: d.Creator.Login})
 	}
 	return list, nil
 }

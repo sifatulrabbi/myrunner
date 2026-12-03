@@ -425,3 +425,34 @@ func TestFailureDescriptionsNeverCarryRuntimeOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestAppliesOnlyDeploymentsFromAllowedCreatorsAndRefs(t *testing.T) {
+	app := helloApp()
+	app.AllowedCreators = []string{"github-actions[bot]"}
+	app.AllowedRefs = []string{"main"}
+	cases := map[string]struct {
+		creator, ref string
+		applied      bool
+	}{
+		"trusted":         {"github-actions[bot]", "main", true},
+		"other creator":   {"mallory", "main", false},
+		"other ref":       {"github-actions[bot]", "feature", false},
+		"neither trusted": {"mallory", "feature", false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub()
+			rt := &fakeRuntime{healthyAt: 1}
+			gh.create(repo, deployagent.Deployment{ID: 7, Environment: "production", Image: "sifatulrabbi/hello:1.0.0", Creator: c.creator, Ref: c.ref})
+
+			newAgent(gh, rt, app).Poll(context.Background())
+
+			if applied := len(rt.pulled) == 1; applied != c.applied {
+				t.Fatalf("pulled %v", rt.pulled)
+			}
+			if got := gh.states(7); !c.applied && !slices.Equal(got, []deployagent.State{deployagent.Failure}) {
+				t.Fatalf("statuses %v", got)
+			}
+		})
+	}
+}

@@ -37,6 +37,12 @@ apps:
     image_repository: ghcr.io/sifatulrabbi/hello
     # Accept only images pinned by digest (repo@sha256:...). Optional, default false.
     require_digest: false
+    # Accept only Deployments created by these GitHub logins. A workflow's
+    # GITHUB_TOKEN creates them as github-actions[bot]. Optional, default any.
+    allowed_creators: ["github-actions[bot]"]
+    # Accept only Deployments created for these refs, exactly as the workflow
+    # passed them (e.g. ref=main, not a commit SHA). Optional, default any.
+    allowed_refs: [main]
     # Only Deployments created for this environment are applied.
     environment: production
     # Absolute path of the directory holding the app's compose file
