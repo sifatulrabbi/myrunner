@@ -17,7 +17,10 @@ github:
   keychain_service: myrunner-github-app
 
 # One entry per Scale set. A workflow reaches this Runner host only with
-# `runs-on: <name>`.
+# `runs-on: <name>`. A personal repo needs its own entry, because GitHub has
+# no account-level runners; an org entry serves every repo in the org.
+# All Scale sets share one slot: one Job runs at a time, and the others wait
+# their turn in the order GitHub assigned them.
 scale_sets:
     # The Scale set's name, which is also its only runs-on label. 1 to 40
     # lowercase letters, digits and '-'. myrunner creates the Scale set on
@@ -37,6 +40,14 @@ scale_sets:
     # Whether the VM starts a Docker daemon for each Job. Optional, default
     # false.
     docker: false
+  - name: sifatul-api
+    url: https://github.com/sifatulrabbi/sifatul-api
+    installation_id: 188713100
+    docker: true
+  - name: dahuki-labs
+    url: https://github.com/dahuki-labs
+    installation_id: 188713248
+    runner_group: Default
 
 # Every Job gets a fresh VM of this size from this image.
 vm:
