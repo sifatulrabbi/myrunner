@@ -1,0 +1,73 @@
+# myrunner config. Copy it to the Runner host, e.g.
+# ~/.config/myrunner/myrunner.yaml, and run:
+#   myrunner -config "<that path>"
+# myrunner refuses to start on an invalid file and names the bad field.
+
+github:
+  # The runner GitHub App. It needs repository "Administration: read and
+  # write" for repo scale sets, organization "Self-hosted runners: read and
+  # write" for org scale sets, and "Metadata: read". Nothing else.
+  app_id: "6045321"
+  # macOS Keychain generic password holding the App's private key:
+  # service = this value, account = app_id, password = the PEM file
+  # base64-encoded as one line. Store it without putting the key in any
+  # process's arguments:
+  #   printf 'add-generic-password -U -s myrunner-github-app -a %s -w %s\n' 6045321 "$(base64 -i key.pem)" | security -i
+  # Optional, default myrunner-github-app.
+  keychain_service: myrunner-github-app
+
+# One entry per Scale set. A workflow reaches this Runner host only with
+# `runs-on: <name>`.
+scale_sets:
+    # The Scale set's name, which is also its only runs-on label. 1 to 40
+    # lowercase letters, digits and '-'. myrunner creates the Scale set on
+    # GitHub if it does not exist yet, and reuses it if it does.
+  - name: myrunner-canary
+    # Where the Scale set is registered: https://github.com/<owner>/<repo> for
+    # a repo Scale set, https://github.com/<org> for an org Scale set.
+    url: https://github.com/sifatulrabbi/myrunner-canary
+    # The runner App's installation on that repo's owner or on that org, shown
+    # in the installation's settings URL: .../installations/<id>.
+    installation_id: 188713100
+    # Org Scale sets only: the runner group to register in. Optional, default
+    # the org's default group, which must allow public repositories if public
+    # repos use it.
+    # runner_group: Default
+    # Whether the VM starts a Docker daemon for each Job. Optional, default
+    # false.
+    docker: false
+
+# Every Job gets a fresh VM of this size from this image.
+vm:
+  # The base image built from baseimage/ (see baseimage/README.md).
+  # Optional, default myrunner-base:dev.
+  image: myrunner-base:dev
+  # CPUs the VM sees. Optional, default 1.
+  cpus: 1
+  # Memory the VM sees, e.g. 2G or 2048M. Optional, default 2G.
+  memory: 2G
+
+# A VM has no network. Its only way out is the egress proxy below, which
+# allows only the hosts on the allowlist.
+egress:
+  # Where myrunner starts the egress proxy. Must be a loopback address.
+  # Optional, default 127.0.0.1:4750.
+  listen: 127.0.0.1:4750
+  # Absolute path to Stripe's smokescreen, installed with:
+  #   go install github.com/stripe/smokescreen/v2@ba23929ad7c964bc5d198494e43431068991319d
+  smokescreen: /Users/sifatul/go/bin/smokescreen
+  # Host names a Job may reach. "*.example.com" allows every subdomain of
+  # example.com but not example.com itself. Addresses that resolve to private,
+  # loopback or link-local ranges are refused even when listed.
+  allowlist:
+    - github.com
+    - api.github.com
+    - "*.actions.githubusercontent.com"
+
+# Absolute path where myrunner keeps its own files (generated proxy ACL, each
+# VM's egress socket). Keep it short: each VM's socket path must fit macOS's
+# 103-byte unix socket limit.
+state_dir: /Users/sifatul/.local/state/myrunner
+
+# debug, info, warn or error. Optional, default info.
+log_level: info
