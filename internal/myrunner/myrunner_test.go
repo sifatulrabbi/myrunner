@@ -205,6 +205,47 @@ func TestVMIsDestroyedWhenTheRunnerExitsAfterTheJob(t *testing.T) {
 	}
 }
 
+func TestJobStartedLogsHowLongTheJobWasQueuedUsingTheQueueTimeFromItsAssignment(t *testing.T) {
+	h := start(t, canaryConfig())
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
+	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+	started := myrunner.Job{ID: "job-1", RunnerName: runner}
+	h.clock.advance(5 * time.Second)
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{started}})
+
+	h.logs.wait(t, "job started")
+	if q := h.logs.find(t, "job started")["queued_for"]; q != "15s" {
+		t.Errorf("job started queued_for %v, want 15s from queue time to the started message", q)
+	}
+}
+
+func TestJobStartedOmitsTheQueueTimeWhenItIsUnknown(t *testing.T) {
+	h := start(t, canaryConfig())
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{{ID: "job-1", RunnerName: runner}}})
+
+	h.logs.wait(t, "job started")
+	if q, ok := h.logs.find(t, "job started")["queued_for"]; ok {
+		t.Errorf("job started queued_for %v, want it left out", q)
+	}
+}
+
+func TestJobCancelledBeforeARunnerPicksItUpDestroysTheIdleVM(t *testing.T) {
+	h := start(t, canaryConfig())
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Assigned: []myrunner.Job{canaryJob("")}})
+	runner := runnerFrom(h.expect("jit ", "create ", "run ")[0])
+	cancelled := canaryJob("")
+	cancelled.Result = "canceled"
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Completed: []myrunner.Job{cancelled}})
+
+	h.expect("destroy "+runner, "remove-runner ")
+	h.expectQuiet()
+}
+
 func TestCancelledJobsVMIsDestroyedEvenIfTheRunnerHangs(t *testing.T) {
 	h := start(t, canaryConfig())
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})

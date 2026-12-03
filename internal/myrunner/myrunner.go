@@ -91,7 +91,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			break
 		}
 		d.log.Info("scale set ready", "scale_set", cfg.Name, "url", cfg.URL)
-		pool := &pool{d: d, cfg: cfg, github: gh, log: d.log.With("scale_set", cfg.Name), runners: map[string]*ephemeralRunner{}}
+		pool := &pool{d: d, cfg: cfg, github: gh, log: d.log.With("scale_set", cfg.Name), runners: map[string]*ephemeralRunner{}, queuedAt: map[string]time.Time{}}
 		wg.Go(func() { pool.listen(ctx) })
 	}
 	<-ctx.Done()
@@ -105,16 +105,19 @@ type pool struct {
 	github ScaleSet
 	log    *slog.Logger
 
-	mu      sync.Mutex
-	desired int
-	runners map[string]*ephemeralRunner
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	desired  int
+	runners  map[string]*ephemeralRunner
+	queuedAt map[string]time.Time
+	wg       sync.WaitGroup
 }
 
 type ephemeralRunner struct {
 	name     string
 	job      *Job
 	jobEnded chan struct{}
+	stop     context.CancelFunc
+	stopping bool
 }
 
 func (p *pool) listen(ctx context.Context) {
@@ -135,7 +138,7 @@ func (p *pool) listen(ctx context.Context) {
 
 func (p *pool) handle(ctx context.Context, msg Message) error {
 	for _, job := range msg.Assigned {
-		p.log.Info("job accepted", jobAttrs(job)...)
+		p.jobAccepted(job)
 	}
 	for _, job := range msg.Started {
 		p.jobStarted(job)
@@ -148,12 +151,45 @@ func (p *pool) handle(ctx context.Context, msg Message) error {
 	if msg.Statistics != nil {
 		p.desired = min(msg.Statistics.TotalAssignedJobs, maxRunnersPerScaleSet)
 	}
+	p.stopIdleRunnersAbove(p.desired)
 	for len(p.runners) < p.desired {
-		r := &ephemeralRunner{name: p.cfg.Name + "-" + randomSuffix(), jobEnded: make(chan struct{})}
+		runCtx, stop := context.WithCancel(ctx)
+		r := &ephemeralRunner{name: p.cfg.Name + "-" + randomSuffix(), jobEnded: make(chan struct{}), stop: stop}
 		p.runners[r.name] = r
-		p.wg.Go(func() { p.run(ctx, r) })
+		p.wg.Go(func() {
+			defer stop()
+			p.run(runCtx, r)
+		})
 	}
 	return nil
+}
+
+func (p *pool) stopIdleRunnersAbove(desired int) {
+	excess := len(p.runners) - desired
+	for _, r := range p.runners {
+		if excess <= 0 {
+			return
+		}
+		if r.stopping {
+			excess--
+			continue
+		}
+		if r.job == nil {
+			p.log.Info("stopping idle runner, no job is assigned to it", "runner", r.name)
+			r.stopping = true
+			r.stop()
+			excess--
+		}
+	}
+}
+
+func (p *pool) jobAccepted(job Job) {
+	if !job.QueueTime.IsZero() {
+		p.mu.Lock()
+		p.queuedAt[job.ID] = job.QueueTime
+		p.mu.Unlock()
+	}
+	p.log.Info("job accepted", jobAttrs(job)...)
 }
 
 func (p *pool) jobStarted(job Job) {
@@ -162,8 +198,16 @@ func (p *pool) jobStarted(job Job) {
 	if r != nil {
 		r.job = &job
 	}
+	queuedAt, known := p.queuedAt[job.ID]
+	delete(p.queuedAt, job.ID)
 	p.mu.Unlock()
-	attrs := append(jobAttrs(job), "runner", job.RunnerName, "queued_for", job.AssignTime.Sub(job.QueueTime).String())
+	if !known && !job.QueueTime.IsZero() {
+		queuedAt, known = job.QueueTime, true
+	}
+	attrs := append(jobAttrs(job), "runner", job.RunnerName)
+	if known {
+		attrs = append(attrs, "queued_for", p.d.deps.Clock.Now().Sub(queuedAt).String())
+	}
 	if r == nil {
 		p.log.Warn("job started on a runner this myrunner did not start", attrs...)
 		return
@@ -179,6 +223,7 @@ func (p *pool) jobCompleted(job Job) {
 	p.log.Info("job finished", attrs...)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	delete(p.queuedAt, job.ID)
 	if r := p.runners[job.RunnerName]; r != nil {
 		if r.job == nil {
 			r.job = &job
