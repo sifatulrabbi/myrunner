@@ -48,13 +48,15 @@ func (d *Daemon) prune(ctx context.Context) {
 func (p *pool) removeStaleRunners() {
 	for _, name := range p.stale {
 		ctx, cancel := context.WithTimeout(p.ctx, deregisterTimeout)
-		err := p.github.RemoveRunnerByName(ctx, name)
+		removed, err := p.github.RemoveRunnerByName(ctx, name)
 		cancel()
 		if err != nil {
 			p.log.Warn("removing a leftover runner registration failed", "runner", name, "err", err)
 			continue
 		}
-		p.log.Info("leftover runner registration removed", "runner", name)
+		if removed {
+			p.log.Info("leftover runner registration removed", "runner", name)
+		}
 	}
 	p.stale = nil
 }
@@ -105,6 +107,9 @@ func (p *pool) guardDisk(ctx context.Context, stop context.CancelFunc, r *epheme
 			attrs = append(attrs, jobAttrs(*job)...)
 		}
 		log.Error("free disk space fell below the floor, destroying the VM", attrs...)
+		p.mu.Lock()
+		r.killed = true
+		p.mu.Unlock()
 		stop()
 		return
 	}

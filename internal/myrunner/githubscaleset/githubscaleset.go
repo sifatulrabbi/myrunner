@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -68,7 +69,12 @@ func (g *GitHub) ScaleSet(ctx context.Context, cfg myrunner.ScaleSetConfig) (myr
 		g.logger.Info("scale set settings updated on GitHub", "scale_set", cfg.Name, "scale_set_id", existing.ID)
 	}
 	client.SetSystemInfo(g.systemInfo(existing.ID))
-	return &scaleSet{client: client, id: existing.ID, owner: g.owner, logger: g.logger.With("scale_set", cfg.Name)}, nil
+	apiURL, err := restAPIURL(cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("scale set %s: %w", cfg.Name, err)
+	}
+	runs := workflowRuns{apiURL: apiURL, app: g.app, installationID: cfg.InstallationID, http: &http.Client{Timeout: time.Minute}, now: g.now}
+	return &scaleSet{client: client, id: existing.ID, owner: g.owner, runs: runs, logger: g.logger.With("scale_set", cfg.Name)}, nil
 }
 
 func desiredScaleSet(name string, groupID int) *scaleset.RunnerScaleSet {
@@ -111,6 +117,7 @@ type scaleSet struct {
 	client *scaleset.Client
 	id     int
 	owner  string
+	runs   workflowRuns
 	logger *slog.Logger
 }
 
@@ -150,12 +157,19 @@ func (s *scaleSet) RemoveRunner(ctx context.Context, runnerID int64) error {
 	return removeRunnerError(s.client.RemoveRunner(ctx, runnerID))
 }
 
-func (s *scaleSet) RemoveRunnerByName(ctx context.Context, runnerName string) error {
+func (s *scaleSet) RemoveRunnerByName(ctx context.Context, runnerName string) (bool, error) {
 	runner, err := s.client.GetRunnerByName(ctx, runnerName)
 	if err != nil || runner == nil {
-		return err
+		return false, err
 	}
-	return s.RemoveRunner(ctx, int64(runner.ID))
+	if err := s.RemoveRunner(ctx, int64(runner.ID)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *scaleSet) CancelWorkflowRun(ctx context.Context, repository string, runID int64, force bool) error {
+	return s.runs.cancel(ctx, repository, runID, force)
 }
 
 func removeRunnerError(err error) error {

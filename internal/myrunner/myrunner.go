@@ -20,13 +20,17 @@ const (
 	destroyRetryFirst     = 5 * time.Second
 	destroyRetryMax       = 2 * time.Minute
 	deregisterTimeout     = 15 * time.Second
+	forceCancelAfter      = time.Minute
 	runJobInVM            = "/usr/local/sbin/myrunner-run-job"
 	runnerSuffixBytes     = 4
 	outputTailLines       = 40
 	outputTailBytes       = 4 << 10
 )
 
-var ErrRunnerBusy = errors.New("runner is running a job")
+var (
+	ErrRunnerBusy          = errors.New("runner is running a job")
+	ErrActionsWriteMissing = errors.New("the Runner App lacks the actions: write permission")
+)
 
 type GitHub interface {
 	ScaleSet(ctx context.Context, cfg ScaleSetConfig) (ScaleSet, error)
@@ -36,7 +40,8 @@ type ScaleSet interface {
 	Listen(ctx context.Context, maxRunners int, handle func(context.Context, Message) error) error
 	JITConfig(ctx context.Context, runnerName string) (JITConfig, error)
 	RemoveRunner(ctx context.Context, runnerID int64) error
-	RemoveRunnerByName(ctx context.Context, runnerName string) error
+	RemoveRunnerByName(ctx context.Context, runnerName string) (removed bool, err error)
+	CancelWorkflowRun(ctx context.Context, repository string, runID int64, force bool) error
 }
 
 type Clock interface {
@@ -111,6 +116,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 			runners:  map[string]*ephemeralRunner{},
 			queuedAt: map[string]time.Time{},
 			stale:    stale[cfg.Name],
+			dead:     map[string]bool{},
+			deadJobs: map[string]chan struct{}{},
+		}
+		for _, name := range stale[cfg.Name] {
+			p.dead[name] = true
 		}
 		listeners.Go(p.listen)
 	}
@@ -129,11 +139,14 @@ type pool struct {
 	slot   *jobSlot
 
 	mu       *sync.Mutex
+	assigned int
 	desired  int
 	runners  map[string]*ephemeralRunner
 	queuedAt map[string]time.Time
 	wg       *sync.WaitGroup
 	stale    []string
+	dead     map[string]bool
+	deadJobs map[string]chan struct{}
 }
 
 type ephemeralRunner struct {
@@ -145,6 +158,7 @@ type ephemeralRunner struct {
 	stopping     bool
 	busy         bool
 	deregistered bool
+	killed       bool
 }
 
 func (p *pool) listen() {
@@ -188,8 +202,9 @@ func (p *pool) handle(_ context.Context, msg Message) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if msg.Statistics != nil {
-		p.desired = min(msg.Statistics.TotalAssignedJobs, maxRunnersPerScaleSet)
+		p.assigned = msg.Statistics.TotalAssignedJobs
 	}
+	p.desired = min(max(p.assigned-len(p.deadJobs), 0), maxRunnersPerScaleSet)
 	p.stopIdleRunnersAbove(p.desired)
 	if p.wantsRunner() {
 		p.slot.request(p)
@@ -276,6 +291,11 @@ func (p *pool) jobStarted(job Job) {
 	if r != nil {
 		r.job = &job
 	}
+	dead := r == nil && p.dead[job.RunnerName]
+	if dead {
+		delete(p.dead, job.RunnerName)
+		p.cancelRunOf(job)
+	}
 	queuedAt, known := p.queuedAt[job.ID]
 	delete(p.queuedAt, job.ID)
 	p.mu.Unlock()
@@ -286,8 +306,12 @@ func (p *pool) jobStarted(job Job) {
 	if known {
 		attrs = append(attrs, "queued_for", p.d.deps.Clock.Now().Sub(queuedAt).String())
 	}
+	if dead {
+		p.log.Warn("job ran on a VM myrunner destroyed, cancelling its workflow run", attrs...)
+		return
+	}
 	if r == nil {
-		p.log.Warn("job started on a runner this myrunner did not start", attrs...)
+		p.log.Warn("job started on a runner this myrunner is not tracking", attrs...)
 		return
 	}
 	p.log.Info("job started", attrs...)
@@ -303,6 +327,11 @@ func (p *pool) jobCompleted(job Job) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.queuedAt, job.ID)
+	delete(p.dead, job.RunnerName)
+	if done, ok := p.deadJobs[job.ID]; ok {
+		close(done)
+		delete(p.deadJobs, job.ID)
+	}
 	if r := p.runners[job.RunnerName]; r != nil {
 		if r.job == nil {
 			r.job = &job
@@ -377,6 +406,7 @@ func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log 
 		return
 	}
 	p.deregisterIfUnused(r, log)
+	p.cancelRunIfKilled(r)
 	if p.ctx.Err() == nil {
 		p.d.prune(p.ctx)
 	}

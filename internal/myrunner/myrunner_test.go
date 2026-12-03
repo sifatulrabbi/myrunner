@@ -739,7 +739,7 @@ func TestVMIsDestroyedWhenFreeDiskSpaceFallsBelowTheFloorDuringItsJob(t *testing
 	h.runtime.setFree(diskFloor-1, nil)
 	h.advancePastNextWait()
 
-	h.expect("destroy " + runner)
+	h.expect("destroy "+runner, "cancel-run ")
 	h.expectQuiet()
 	entry := h.logs.find(t, "free disk space fell below the floor, destroying the VM")
 	if entry["job_id"] != "job-1" || entry["runner"] != runner || entry["free_bytes"] != float64(diskFloor-1) {
@@ -758,6 +758,122 @@ func TestDiskProbeThatFailsDoesNotHoldOrKillJobs(t *testing.T) {
 	h.logs.wait(t, "checking free disk space failed")
 	h.runtime.exit(runner, 0, "")
 	h.expect("destroy " + runner)
+}
+
+func (h *harness) guardDestroys(runner string) {
+	h.t.Helper()
+	h.advancePastNextWait()
+	h.clock.waitForWaiter(h.t)
+	h.runtime.dipBelowFloorOnce()
+	h.advancePastNextWait()
+	h.expect("destroy " + runner)
+}
+
+func TestGuardDestroyedVMWithAKnownJobGetsItsWorkflowRunCancelled(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	runner := h.runnerAssigned()
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(runner)}})
+
+	h.guardDestroys(runner)
+
+	h.expect("cancel-run sifatulrabbi/myrunner-canary 42")
+	h.logs.wait(t, "workflow run of a destroyed VM cancelled")
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Completed: []myrunner.Job{canaryJob(runner)}})
+	h.clock.advance(longEnough)
+	h.expectQuiet()
+}
+
+func TestLeftoverVMWhoseJobGitHubReportsAfterStartupGetsItsWorkflowRunCancelled(t *testing.T) {
+	h := start(t, canaryConfig(), func(h *harness) {
+		h.runtime.leaveOver("myrunner-canary-0a1b2c3d")
+	})
+	h.expect("destroy myrunner-canary-0a1b2c3d", "remove-runner-named myrunner-canary-0a1b2c3d", "listen myrunner-canary")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob("myrunner-canary-0a1b2c3d")}})
+
+	h.expect("cancel-run sifatulrabbi/myrunner-canary 42")
+	h.expectQuiet()
+}
+
+func TestWorkflowRunStillInProgressAfterItsCancelIsForceCancelled(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	runner := h.runnerAssigned()
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(runner)}})
+	h.guardDestroys(runner)
+	h.expect("cancel-run sifatulrabbi/myrunner-canary 42")
+
+	h.advancePastNextWait()
+
+	h.expect("force-cancel-run sifatulrabbi/myrunner-canary 42")
+}
+
+func TestRunnerAppWithoutActionsWriteIsToldSoAndMyrunnerCarriesOn(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	h.scaleSet("myrunner-canary").failCancel(myrunner.ErrActionsWriteMissing)
+	runner := h.runnerAssigned()
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(runner)}})
+	h.guardDestroys(runner)
+
+	h.expect("cancel-run sifatulrabbi/myrunner-canary 42")
+	h.logs.wait(t, "cancelling the workflow run of a destroyed VM failed")
+	if entry := h.logs.find(t, "cancelling the workflow run of a destroyed VM failed"); !strings.Contains(fmt.Sprint(entry["err"]), "actions: write") {
+		t.Errorf("logged %v, want the missing permission named", entry)
+	}
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(2)})
+	h.expectRunnerFor("myrunner-canary")
+}
+
+func TestJobOfADestroyedVMDoesNotStartAReplacementRunner(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	runner := h.runnerAssigned()
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(runner)}})
+	h.guardDestroys(runner)
+	h.expect("cancel-run ")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+
+	h.expectQuiet()
+}
+
+func TestJobOfAGuardDestroyedVMReportedLaterGetsItsRunCancelledAndStopsTheReplacementRunner(t *testing.T) {
+	h := startListening(t, diskGuarded(canaryConfig()))
+	runner := h.runnerAssigned()
+	h.guardDestroys(runner)
+	h.expect("remove-runner ")
+	replacement := h.expectRunnerFor("myrunner-canary")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(runner)}})
+
+	got := h.expect("", "", "")
+	slices.Sort(got)
+	want := []string{"cancel-run sifatulrabbi/myrunner-canary 42", "destroy " + replacement, "remove-runner " + h.scaleSet("myrunner-canary").runnerID(replacement)}
+	if !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+	entry := h.logs.find(t, "job ran on a VM myrunner destroyed, cancelling its workflow run")
+	if entry["job_id"] != "job-1" || entry["workflow_run_id"] != float64(42) || entry["runner"] != runner {
+		t.Errorf("logged %v, want the job, its workflow run and the runner", entry)
+	}
+}
+
+func TestLeftoverWithoutARunnerRegistrationIsNotReportedAsRemoved(t *testing.T) {
+	h := start(t, canaryConfig(), func(h *harness) {
+		h.runtime.leaveOver("myrunner-canary-0a1b2c3d")
+		h.scaleSet("myrunner-canary").neverRegistered("myrunner-canary-0a1b2c3d")
+	})
+	h.expect("destroy myrunner-canary-0a1b2c3d", "remove-runner-named myrunner-canary-0a1b2c3d", "listen myrunner-canary")
+
+	if h.logs.lookup("leftover runner registration removed") != nil {
+		t.Error("logged a removal of a registration that did not exist")
+	}
+}
+
+func TestJobOnARunnerMyrunnerIsNotTrackingSaysSo(t *testing.T) {
+	h := startListening(t, canaryConfig())
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(0), Started: []myrunner.Job{canaryJob("someone-elses-runner")}})
+
+	h.logs.wait(t, "job started on a runner this myrunner is not tracking")
 }
 
 type fakeGitHub struct {
@@ -811,6 +927,8 @@ type fakeScaleSet struct {
 	listenErr      chan error
 	removeErr      error
 	removeDeadline time.Duration
+	cancelErr      error
+	unregistered   map[string]bool
 }
 
 func (s *fakeScaleSet) Listen(ctx context.Context, maxRunners int, handle func(context.Context, myrunner.Message) error) error {
@@ -872,9 +990,39 @@ func (s *fakeScaleSet) RemoveRunner(ctx context.Context, runnerID int64) error {
 	return err
 }
 
-func (s *fakeScaleSet) RemoveRunnerByName(_ context.Context, name string) error {
+func (s *fakeScaleSet) RemoveRunnerByName(_ context.Context, name string) (bool, error) {
+	s.mu.Lock()
+	removed := !s.unregistered[name]
+	s.mu.Unlock()
 	s.events <- "remove-runner-named " + name
-	return nil
+	return removed, nil
+}
+
+func (s *fakeScaleSet) neverRegistered(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unregistered == nil {
+		s.unregistered = map[string]bool{}
+	}
+	s.unregistered[name] = true
+}
+
+func (s *fakeScaleSet) CancelWorkflowRun(_ context.Context, repository string, runID int64, force bool) error {
+	s.mu.Lock()
+	err := s.cancelErr
+	s.mu.Unlock()
+	ev := "cancel-run"
+	if force {
+		ev = "force-cancel-run"
+	}
+	s.events <- fmt.Sprintf("%s %s %d", ev, repository, runID)
+	return err
+}
+
+func (s *fakeScaleSet) failCancel(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelErr = err
 }
 
 func (s *fakeScaleSet) failRemove(err error) {
@@ -915,6 +1063,7 @@ type fakeRuntime struct {
 	pruned          int
 	free            int64
 	freeErr         error
+	dipped          bool
 }
 
 func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.VM, error) {
@@ -986,7 +1135,17 @@ func (r *fakeRuntime) Prune(context.Context) error {
 func (r *fakeRuntime) HostFreeBytes(context.Context) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.dipped {
+		r.dipped = false
+		return diskFloor - 1, nil
+	}
 	return r.free, r.freeErr
+}
+
+func (r *fakeRuntime) dipBelowFloorOnce() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dipped = true
 }
 
 func (r *fakeRuntime) leaveOver(names ...string) {
