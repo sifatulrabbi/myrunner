@@ -4,12 +4,19 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+
+	"github.com/sifatulrabbi/myrunner/internal/vmruntime"
 )
 
-func (d *Daemon) cleanUpLeftovers(ctx context.Context) map[string][]string {
-	leftovers, err := d.deps.VMs.Leftovers(ctx)
+func (d *Daemon) cleanUpLeftovers(ctx context.Context) (map[string][]string, error) {
+	var leftovers []vmruntime.VM
+	err := d.retryUntilDone(ctx, func() error {
+		var err error
+		leftovers, err = d.deps.VMs.Leftovers(ctx)
+		return err
+	}, "listing leftover VMs failed, retrying before listening for jobs")
 	if err != nil {
-		d.log.Error("listing leftover VMs failed", "err", err)
+		return nil, err
 	}
 	stale := map[string][]string{}
 	for _, vm := range leftovers {
@@ -18,15 +25,37 @@ func (d *Daemon) cleanUpLeftovers(ctx context.Context) map[string][]string {
 			d.log.Warn("leaving a VM of no configured scale set alone", "vm", vm.Name)
 			continue
 		}
-		if err := d.deps.VMs.Destroy(ctx, vm); err != nil {
-			d.log.Error("destroying a leftover VM failed", "vm", vm.Name, "err", err)
-			continue
+		err := d.retryUntilDone(ctx, func() error {
+			return d.deps.VMs.Destroy(ctx, vm)
+		}, "destroying a leftover VM failed, retrying before listening for jobs", "vm", vm.Name)
+		if err != nil {
+			return nil, err
 		}
 		d.log.Info("leftover VM destroyed", "vm", vm.Name)
 		stale[scaleSet] = append(stale[scaleSet], vm.Name)
 	}
 	d.prune(ctx)
-	return stale
+	return stale, nil
+}
+
+func (d *Daemon) retryUntilDone(ctx context.Context, attempt func() error, failure string, attrs ...any) error {
+	retryIn := destroyRetryFirst
+	for {
+		err := attempt()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		d.log.Error(failure, append(attrs, "err", err, "retry_in", retryIn.String())...)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-d.deps.Clock.After(retryIn):
+		}
+		retryIn = min(2*retryIn, destroyRetryMax)
+	}
 }
 
 func (d *Daemon) scaleSetOf(runnerName string) (string, bool) {
@@ -39,8 +68,13 @@ func (d *Daemon) scaleSetOf(runnerName string) (string, bool) {
 	return "", false
 }
 
+func (d *Daemon) ownsVM(name string) bool {
+	_, ok := d.scaleSetOf(name)
+	return ok
+}
+
 func (d *Daemon) prune(ctx context.Context) {
-	if err := d.deps.VMs.Prune(ctx); err != nil {
+	if err := d.deps.VMs.Prune(ctx, d.ownsVM); err != nil {
 		d.log.Warn("pruning the VM runtime failed", "err", err)
 	}
 }
@@ -106,10 +140,14 @@ func (p *pool) guardDisk(ctx context.Context, stop context.CancelFunc, r *epheme
 		if job := p.jobOf(r); job != nil {
 			attrs = append(attrs, jobAttrs(*job)...)
 		}
-		log.Error("free disk space fell below the floor, destroying the VM", attrs...)
 		p.mu.Lock()
+		if ctx.Err() != nil {
+			p.mu.Unlock()
+			return
+		}
 		r.killed = true
 		p.mu.Unlock()
+		log.Error("free disk space fell below the floor, destroying the VM", attrs...)
 		stop()
 		return
 	}
@@ -118,10 +156,13 @@ func (p *pool) guardDisk(ctx context.Context, stop context.CancelFunc, r *epheme
 func (p *pool) hostFree(ctx context.Context, log *slog.Logger) (int64, bool) {
 	free, err := p.d.deps.VMs.HostFreeBytes(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !p.d.diskProbeFailing.Swap(true) {
 			log.Warn("checking free disk space failed", "err", err)
 		}
 		return 0, false
+	}
+	if p.d.diskProbeFailing.Swap(false) {
+		log.Info("checking free disk space works again")
 	}
 	return free, true
 }

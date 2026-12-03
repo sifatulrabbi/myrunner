@@ -22,6 +22,16 @@ func (p *pool) cancelRunIfKilled(r *ephemeralRunner) {
 	}
 }
 
+func (p *pool) startSession() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sessions > 0 {
+		clear(p.dead)
+		clear(p.deadJobs)
+	}
+	p.sessions++
+}
+
 func (p *pool) cancelRunOf(job Job) {
 	if _, ok := p.deadJobs[job.ID]; ok {
 		return

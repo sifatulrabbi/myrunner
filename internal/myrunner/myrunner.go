@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sifatulrabbi/myrunner/internal/vmruntime"
@@ -90,6 +91,8 @@ type Daemon struct {
 	deps   Deps
 	log    *slog.Logger
 	egress *egressSources
+
+	diskProbeFailing atomic.Bool
 }
 
 func New(cfg Config, deps Deps) *Daemon {
@@ -101,7 +104,10 @@ func LongestRunnerName(scaleSet string) string {
 }
 
 func (d *Daemon) Run(ctx context.Context) error {
-	stale := d.cleanUpLeftovers(ctx)
+	stale, err := d.cleanUpLeftovers(ctx)
+	if err != nil {
+		return err
+	}
 	slot := &jobSlot{}
 	var listeners, work sync.WaitGroup
 	for _, cfg := range d.cfg.ScaleSets {
@@ -145,6 +151,7 @@ type pool struct {
 	queuedAt map[string]time.Time
 	wg       *sync.WaitGroup
 	stale    []string
+	sessions int
 	dead     map[string]bool
 	deadJobs map[string]chan struct{}
 }
@@ -186,6 +193,7 @@ func (p *pool) listenOnce() error {
 		p.log.Info("scale set ready", "url", p.cfg.URL)
 		p.removeStaleRunners()
 	}
+	p.startSession()
 	return p.github.Listen(p.ctx, maxRunnersPerScaleSet, p.handle)
 }
 
@@ -291,7 +299,7 @@ func (p *pool) jobStarted(job Job) {
 	if r != nil {
 		r.job = &job
 	}
-	dead := r == nil && p.dead[job.RunnerName]
+	dead := p.dead[job.RunnerName] || (r != nil && r.killed)
 	if dead {
 		delete(p.dead, job.RunnerName)
 		p.cancelRunOf(job)
