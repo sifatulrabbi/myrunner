@@ -14,7 +14,8 @@ import (
 
 	"github.com/sifatulrabbi/myrunner/internal/deployagent"
 	"github.com/sifatulrabbi/myrunner/internal/deployagent/dockercompose"
-	"github.com/sifatulrabbi/myrunner/internal/deployagent/githubapp"
+	"github.com/sifatulrabbi/myrunner/internal/deployagent/githubdeployments"
+	"github.com/sifatulrabbi/myrunner/internal/githubapp"
 )
 
 func main() {
@@ -38,7 +39,7 @@ func run(configPath string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	github := githubapp.New(cfg.GitHub.APIURL, githubapp.App{ID: cfg.GitHub.AppID, InstallationID: cfg.GitHub.InstallationID, PrivateKey: key}, &http.Client{Timeout: 30 * time.Second}, time.Now)
+	github := githubdeployments.New(cfg.GitHub.APIURL, githubapp.App{ID: cfg.GitHub.AppID, PrivateKey: key}, cfg.GitHub.InstallationID, &http.Client{Timeout: 30 * time.Second}, time.Now)
 	agent := deployagent.New(cfg.Apps, github, dockercompose.New(cfg.StateDir), deployagent.SystemClock{}, log)
 	log.Info("deploy agent started", "apps", len(cfg.Apps), "config", configPath)
 	if err := agent.Run(ctx); err != nil {

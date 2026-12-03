@@ -1,13 +1,8 @@
-package githubapp
+package githubdeployments
 
 import (
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,45 +15,25 @@ import (
 	"time"
 
 	"github.com/sifatulrabbi/myrunner/internal/deployagent"
+	"github.com/sifatulrabbi/myrunner/internal/githubapp"
 )
-
-type App struct {
-	ID             string
-	InstallationID int64
-	PrivateKey     *rsa.PrivateKey
-}
-
-func (a App) JWT(now time.Time) (string, error) {
-	header := segment(map[string]string{"alg": "RS256", "typ": "JWT"})
-	claims := segment(map[string]any{"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(), "iss": a.ID})
-	digest := sha256.Sum256([]byte(header + "." + claims))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, a.PrivateKey, crypto.SHA256, digest[:])
-	if err != nil {
-		return "", err
-	}
-	return header + "." + claims + "." + base64.RawURLEncoding.EncodeToString(sig), nil
-}
-
-func segment(v any) string {
-	raw, _ := json.Marshal(v)
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
 
 const refreshBeforeExpiry = 5 * time.Minute
 
 type Client struct {
-	apiURL string
-	app    App
-	http   *http.Client
-	now    func() time.Time
+	apiURL         string
+	app            githubapp.App
+	installationID int64
+	http           *http.Client
+	now            func() time.Time
 
 	mu        sync.Mutex
 	token     string
 	expiresAt time.Time
 }
 
-func New(apiURL string, app App, httpClient *http.Client, now func() time.Time) *Client {
-	return &Client{apiURL: strings.TrimRight(apiURL, "/"), app: app, http: httpClient, now: now}
+func New(apiURL string, app githubapp.App, installationID int64, httpClient *http.Client, now func() time.Time) *Client {
+	return &Client{apiURL: strings.TrimRight(apiURL, "/"), app: app, installationID: installationID, http: httpClient, now: now}
 }
 
 func (c *Client) installationToken(ctx context.Context) (string, error) {
@@ -75,7 +50,7 @@ func (c *Client) installationToken(ctx context.Context) (string, error) {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	path := fmt.Sprintf("/app/installations/%d/access_tokens", c.app.InstallationID)
+	path := fmt.Sprintf("/app/installations/%d/access_tokens", c.installationID)
 	if err := c.do(ctx, http.MethodPost, path, jwt, nil, &out); err != nil {
 		return "", fmt.Errorf("installation token: %w", err)
 	}
