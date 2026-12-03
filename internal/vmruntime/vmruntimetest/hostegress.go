@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 )
@@ -12,25 +13,68 @@ import (
 type hostEgress struct {
 	addr   string
 	marker string
+
+	mu       sync.Mutex
+	dialedBy map[string]string
+	peerOf   map[string]string
 }
 
-func startHostEgress(t *testing.T) hostEgress {
+func startHostEgress(t *testing.T) *hostEgress {
 	t.Helper()
-	marker := "myrunner-host-egress-" + randomSuffix(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
+	}
+	egress := &hostEgress{
+		addr:     ln.Addr().String(),
+		marker:   "myrunner-host-egress-" + randomSuffix(t),
+		dialedBy: map[string]string{},
+		peerOf:   map[string]string{},
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
 			tunnel(w, r)
 			return
 		}
-		fmt.Fprintln(w, marker)
+		egress.mu.Lock()
+		egress.peerOf[r.URL.Path] = r.RemoteAddr
+		egress.mu.Unlock()
+		fmt.Fprintln(w, egress.marker)
 	})}
 	go server.Serve(ln)
 	t.Cleanup(func() { server.Close() })
-	return hostEgress{addr: ln.Addr().String(), marker: marker}
+	return egress
+}
+
+func (e *hostEgress) dialFor(vm string) func() (net.Conn, error) {
+	return func() (net.Conn, error) {
+		conn, err := net.Dial("tcp", e.addr)
+		if err != nil {
+			return nil, err
+		}
+		e.mu.Lock()
+		e.dialedBy[conn.LocalAddr().String()] = vm
+		e.mu.Unlock()
+		return conn, nil
+	}
+}
+
+func (e *hostEgress) dials(vm string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, owner := range e.dialedBy {
+		if owner == vm {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *hostEgress) dialerOf(path string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.dialedBy[e.peerOf[path]]
 }
 
 func tunnel(w http.ResponseWriter, r *http.Request) {

@@ -27,7 +27,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 	egress := startHostEgress(t)
 
 	t.Run("limits hold for a root Job with Docker enabled", func(t *testing.T) {
-		vm := createVM(t, rt, true, egress.addr)
+		vm := createVM(t, rt, true, egress)
 
 		online := mustRun(t, rt, vm, "getconf", "_NPROCESSORS_ONLN")
 		if strings.TrimSpace(online) != strconv.Itoa(jobCPUs) {
@@ -65,7 +65,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 	})
 
 	t.Run("Docker runs hello-world when enabled", func(t *testing.T) {
-		vm := createVM(t, rt, true, egress.addr)
+		vm := createVM(t, rt, true, egress)
 		out := mustRun(t, rt, vm, "docker", "run", "--rm", "hello-world")
 		if !strings.Contains(out, "Hello from Docker!") {
 			t.Errorf("docker run hello-world printed %q", out)
@@ -73,7 +73,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 	})
 
 	t.Run("stdin reaches the command", func(t *testing.T) {
-		vm := createVM(t, rt, false, egress.addr)
+		vm := createVM(t, rt, false, egress)
 		res, err := rt.Run(context.Background(), vm, strings.NewReader("just-in-time-config"), "sh", "-c", "IFS= read -r line; printf '%s' \"$line\"")
 		if err != nil || res.ExitCode != 0 || res.Output != "just-in-time-config" {
 			t.Errorf("read from stdin gave %q, exit %d, err %v", res.Output, res.ExitCode, err)
@@ -81,7 +81,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 	})
 
 	t.Run("Docker is absent when disabled", func(t *testing.T) {
-		vm := createVM(t, rt, false, egress.addr)
+		vm := createVM(t, rt, false, egress)
 		if res := run(t, rt, vm, "docker", "info"); res.ExitCode == 0 {
 			t.Errorf("docker info succeeded with Docker disabled: %s", res.Output)
 		}
@@ -92,11 +92,21 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 
 	for _, docker := range []bool{false, true} {
 		t.Run(fmt.Sprintf("only the host egress endpoint is reachable (Docker %v)", docker), func(t *testing.T) {
-			vm := createVM(t, rt, docker, egress.addr)
+			vm := createVM(t, rt, docker, egress)
 
-			got := mustRun(t, rt, vm, "curl", "-sS", "--max-time", "5", "--noproxy", "*", vmruntime.EgressProxyInVM+"/")
-			if strings.TrimSpace(got) != egress.marker {
-				t.Fatalf("host egress endpoint answered %q, want %q", got, egress.marker)
+			const connections = 3
+			for i := range connections {
+				path := fmt.Sprintf("/%s/%d", vm.Name, i)
+				got := mustRun(t, rt, vm, "curl", "-sS", "--max-time", "5", "--noproxy", "*", vmruntime.EgressProxyInVM+path)
+				if strings.TrimSpace(got) != egress.marker {
+					t.Fatalf("host egress endpoint answered %q, want %q", got, egress.marker)
+				}
+				if dialer := egress.dialerOf(path); dialer != vm.Name {
+					t.Errorf("connection for %s reached the host through a dial by %q, want one by the VM's DialEgress", path, dialer)
+				}
+			}
+			if dials := egress.dials(vm.Name); dials != connections {
+				t.Errorf("DialEgress was called %d times for %d connections, want one call per connection", dials, connections)
 			}
 
 			devices := mustRun(t, rt, vm, "bash", "-c", "for nic in /sys/class/net/*; do [ -e $nic/device ] && basename $nic; done; true")
@@ -126,7 +136,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		}
 		baseline := hostFree(t, rt)
 
-		vm := createVM(t, rt, false, egress.addr)
+		vm := createVM(t, rt, false, egress)
 		t.Logf("host free space used by an idle VM: %s", mib(baseline-hostFree(t, rt)))
 		mustRun(t, rt, vm, "bash", "-c", fmt.Sprintf("head -c %d /dev/urandom > /root/job-output && sync", jobWriteBytes))
 		used := baseline - hostFree(t, rt)
@@ -154,16 +164,17 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 	})
 }
 
-func createVM(t *testing.T, rt vmruntime.Runtime, docker bool, hostEgressAddr string) vmruntime.VM {
+func createVM(t *testing.T, rt vmruntime.Runtime, docker bool, egress *hostEgress) vmruntime.VM {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), createTimeout)
 	defer cancel()
+	name := "myrunner-contract-" + randomSuffix(t)
 	spec := vmruntime.Spec{
-		Name:       "myrunner-contract-" + randomSuffix(t),
+		Name:       name,
 		CPUs:       jobCPUs,
 		MemoryMiB:  jobMemoryMiB,
 		Docker:     docker,
-		DialEgress: func() (net.Conn, error) { return net.Dial("tcp", hostEgressAddr) },
+		DialEgress: egress.dialFor(name),
 	}
 	start := time.Now()
 	vm, err := rt.Create(ctx, spec)
