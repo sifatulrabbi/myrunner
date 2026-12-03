@@ -1,7 +1,12 @@
 package egressproxy_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/stripe/smokescreen/v2/pkg/smokescreen"
 
 	"github.com/sifatulrabbi/myrunner/internal/egressproxy"
 )
@@ -56,8 +61,34 @@ deny_ranges:
     - fec0::/10
     - fe80::/10
     - ff00::/8
+exit_timeout: 5s
 `
 	if string(got) != want {
 		t.Fatalf("config:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSmokescreenStopsWithinSecondsWhenSignalled(t *testing.T) {
+	dir := t.TempDir()
+	acl := filepath.Join(dir, "acl.yaml")
+	if err := os.WriteFile(acl, egressproxy.ACL([]string{"allowed.example"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := egressproxy.SmokescreenConfig("127.0.0.1:4750", acl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "smokescreen.yaml")
+	if err := os.WriteFile(path, config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := smokescreen.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if loaded.ExitTimeout != 5*time.Second {
+		t.Errorf("smokescreen waits %s for connections to close when signalled, want 5s", loaded.ExitTimeout)
 	}
 }

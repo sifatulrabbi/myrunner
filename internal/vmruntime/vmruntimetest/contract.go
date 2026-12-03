@@ -170,7 +170,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 
 	t.Run("destroy and prune give the host its free space back", func(t *testing.T) {
 		ctx := context.Background()
-		if err := rt.Prune(ctx); err != nil {
+		if err := rt.Prune(ctx, isContractVM); err != nil {
 			t.Fatal(err)
 		}
 		baseline := hostFree(t, rt)
@@ -190,7 +190,7 @@ func RunContract(t *testing.T, rt vmruntime.Runtime) {
 		if err := rt.Destroy(ctx, vm); err != nil {
 			t.Fatal(err)
 		}
-		if err := rt.Prune(ctx); err != nil {
+		if err := rt.Prune(ctx, isContractVM); err != nil {
 			t.Fatal(err)
 		}
 
@@ -207,7 +207,7 @@ func createVM(t *testing.T, rt vmruntime.Runtime, docker bool, egress *hostEgres
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), createTimeout)
 	defer cancel()
-	name := "myrunner-contract-" + randomSuffix(t)
+	name := contractVMPrefix + randomSuffix(t)
 	spec := vmruntime.Spec{
 		Name:       name,
 		CPUs:       jobCPUs,
@@ -317,6 +317,12 @@ func leftovers(t *testing.T, rt vmruntime.Runtime) []vmruntime.VM {
 		t.Fatal(err)
 	}
 	return vms
+}
+
+const contractVMPrefix = "myrunner-contract-"
+
+func isContractVM(name string) bool {
+	return strings.HasPrefix(name, contractVMPrefix)
 }
 
 func randomSuffix(t *testing.T) string {

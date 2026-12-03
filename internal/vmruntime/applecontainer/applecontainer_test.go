@@ -296,14 +296,15 @@ func TestLeftoversAreOnlyVMsCarryingTheEphemeralRunnerLabel(t *testing.T) {
 	}
 }
 
-func TestPruneDeletesOnlyStoppedEphemeralRunnersAndKeepsTaggedImages(t *testing.T) {
+func TestPruneDeletesOnlyStoppedEphemeralRunnersItOwnsAndKeepsTaggedImages(t *testing.T) {
 	cli := newFakeCLI(t)
 	cli.seedVM("running-job", "running", "ephemeral-runner")
 	cli.seedVM("stopped-job", "stopped", "ephemeral-runner")
+	cli.seedVM("another-myrunners-job", "stopped", "ephemeral-runner")
 	cli.seedVM("someone-elses", "stopped", "none")
 	rt := newRuntime(t, nil)
 
-	if err := rt.Prune(context.Background()); err != nil {
+	if err := rt.Prune(context.Background(), func(name string) bool { return strings.HasSuffix(name, "-job") && !strings.HasPrefix(name, "another-") }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,6 +313,9 @@ func TestPruneDeletesOnlyStoppedEphemeralRunnersAndKeepsTaggedImages(t *testing.
 	}
 	if !cli.vmExists("running-job") {
 		t.Error("Prune deleted a running Ephemeral runner")
+	}
+	if !cli.vmExists("another-myrunners-job") {
+		t.Error("Prune deleted an Ephemeral runner of a scale set it was not told it owns")
 	}
 	if !cli.vmExists("someone-elses") {
 		t.Error("Prune deleted a container myrunner does not own")

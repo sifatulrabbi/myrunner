@@ -32,6 +32,6 @@ type Runtime interface {
 	Run(ctx context.Context, vm VM, stdin io.Reader, argv ...string) (Result, error)
 	Destroy(ctx context.Context, vm VM) error
 	Leftovers(ctx context.Context) ([]VM, error)
-	Prune(ctx context.Context) error
+	Prune(ctx context.Context, owns func(vmName string) bool) error
 	HostFreeBytes(ctx context.Context) (int64, error)
 }

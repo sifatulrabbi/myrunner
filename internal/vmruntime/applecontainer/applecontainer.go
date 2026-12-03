@@ -181,14 +181,14 @@ func (r *Runtime) Leftovers(ctx context.Context) ([]vmruntime.VM, error) {
 	return leftovers, nil
 }
 
-func (r *Runtime) Prune(ctx context.Context) error {
+func (r *Runtime) Prune(ctx context.Context, owns func(vmName string) bool) error {
 	runners, err := r.ephemeralRunners(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, runner := range runners {
-		if runner.state == "running" {
+		if runner.state == "running" || !owns(runner.name) {
 			continue
 		}
 		if _, err := r.cliOutput(ctx, "delete", "--force", runner.name); err != nil {

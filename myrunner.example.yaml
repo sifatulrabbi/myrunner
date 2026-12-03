@@ -6,7 +6,9 @@
 github:
   # The runner GitHub App. It needs repository "Administration: read and
   # write" for repo scale sets, organization "Self-hosted runners: read and
-  # write" for org scale sets, and "Metadata: read". Nothing else.
+  # write" for org scale sets, repository "Actions: read and write" to cancel
+  # the workflow run of a Job whose VM myrunner destroyed (GitHub cancels the
+  # whole run, not one Job), and "Metadata: read". Nothing else.
   app_id: "6045321"
   # macOS Keychain generic password holding the App's private key:
   # service = this value, account = app_id, password = the PEM file
@@ -70,9 +72,6 @@ egress:
   # Where myrunner starts the egress proxy. Must be a loopback address.
   # Optional, default 127.0.0.1:4750.
   listen: 127.0.0.1:4750
-  # Absolute path to Stripe's smokescreen, installed with:
-  #   go install github.com/stripe/smokescreen/v2@ba23929ad7c964bc5d198494e43431068991319d
-  smokescreen: /Users/sifatul/go/bin/smokescreen
   # Host names a Job may reach, and the only part of the egress setup that is
   # configured: myrunner generates smokescreen's ACL from this list on every
   # start. "*.example.com" allows every subdomain of example.com but not
@@ -112,6 +111,25 @@ egress:
     - auth.docker.io
     - production.cloudfront.docker.com
     - production.cloudflare.docker.com
+
+# A Job has no disk cap: the VM's disk is a sparse file on the Runner host's
+# data volume, so a Job can fill it. myrunner measures the free space of the
+# volume holding the VM runtime's data (not du, which overstates VM disks).
+# Below min_free, a Job waits for a VM (it stays queued on GitHub and starts
+# once space is back), and a running Job's VM is destroyed, which fails the
+# Job. At startup myrunner destroys leftover VMs named after one of the Scale
+# sets above and removes their runner registrations; it leaves other VMs
+# alone, so a second myrunner on the same host keeps its Jobs. It prunes
+# stopped VMs and dangling images at startup and after every Job.
+disk:
+  # Free space the Job may not take, e.g. 30G or 512M. A VM writes at up to
+  # about 4 GB/s on the MacBook Pro, so between two checks plus the few
+  # seconds a destroy takes a Job can overshoot by about 16 GB; 30G leaves
+  # at least 14 GB for macOS and the apps. Optional, default 30G.
+  min_free: 30G
+  # How often free space is checked while a Job runs, and while a Job waits
+  # for space. One check takes about 20 ms. Optional, default 1s.
+  check_every: 1s
 
 # Absolute path where myrunner keeps its own files (generated proxy config and ACL, each
 # VM's egress socket). Keep it short: each VM's socket path must fit macOS's
