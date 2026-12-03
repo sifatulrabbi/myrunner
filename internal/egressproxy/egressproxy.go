@@ -47,6 +47,7 @@ type smokescreenConfig struct {
 	ACLFile          string   `yaml:"acl_file"`
 	AllowMissingRole bool     `yaml:"allow_missing_role"`
 	DenyRanges       []string `yaml:"deny_ranges"`
+	ExitTimeout      string   `yaml:"exit_timeout"`
 }
 
 var nonPublicRanges = []string{
@@ -82,7 +83,7 @@ func SmokescreenConfig(listen, aclPath string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("port %q: %w", rawPort, err)
 	}
-	return yaml.Marshal(smokescreenConfig{IP: host, Port: uint16(port), ACLFile: aclPath, AllowMissingRole: true, DenyRanges: nonPublicRanges})
+	return yaml.Marshal(smokescreenConfig{IP: host, Port: uint16(port), ACLFile: aclPath, AllowMissingRole: true, DenyRanges: nonPublicRanges, ExitTimeout: exitTimeout})
 }
 
 type Config struct {
@@ -99,7 +100,10 @@ type Proxy struct {
 	once   sync.Once
 }
 
-const stopTimeout = 15 * time.Second
+const (
+	stopTimeout = 15 * time.Second
+	exitTimeout = "5s"
+)
 
 func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	aclPath := filepath.Join(cfg.Dir, "acl.yaml")

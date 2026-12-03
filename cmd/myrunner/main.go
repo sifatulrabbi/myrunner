@@ -37,7 +37,8 @@ func run(configPath string) error {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.SlogLevel()}))
 	slog.SetDefault(log)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// The embedded smokescreen stops serving on these signals: https://github.com/stripe/smokescreen/blob/ba23929ad7c9/pkg/smokescreen/smokescreen.go#L1317
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR2)
 	defer stop()
 
 	vms := applecontainer.New(applecontainer.Config{Image: cfg.VM.Image, StateDir: cfg.VMStateDir(), Logger: log})
