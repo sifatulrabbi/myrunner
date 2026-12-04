@@ -415,6 +415,31 @@ func TestVMThatFailsToStartIsDestroyedAndItsRunnerUnregistered(t *testing.T) {
 	h.logs.wait(t, "VM failed to start")
 }
 
+func TestAVMThatFailsToStartIsRetriedAfterABackoffNotAtOnce(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	h.runtime.failNextCreate(errors.New("container system not started"))
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+	runner := runnerFrom(h.expect("jit ", "create ")[0])
+	h.expect("destroy "+runner, "remove-runner ")
+	h.expectQuiet()
+
+	h.advancePastNextWait()
+	h.expect("jit ", "create ", "run ")
+}
+
+func TestAFailedJustInTimeConfigIsRetriedAfterABackoffNotAtOnce(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	h.scaleSet("myrunner-canary").failNextJIT(errors.New("503 from GitHub"))
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+	h.expect("jit ")
+	h.expectQuiet()
+
+	h.advancePastNextWait()
+	h.expect("jit ", "create ", "run ")
+}
+
 func TestVMThatFailsToBeDestroyedIsRetriedAndKeepsItsSlotUntilItIsGone(t *testing.T) {
 	h := startListening(t, canaryConfig())
 	h.runtime.failDestroy(2)
@@ -1145,6 +1170,7 @@ type fakeScaleSet struct {
 	unregistered   map[string]bool
 	runningJobs    map[string]myrunner.Job
 	jobLookupErr   error
+	jitErr         error
 }
 
 func (s *fakeScaleSet) Listen(ctx context.Context, maxRunners int, handle func(context.Context, myrunner.Message) error) error {
@@ -1188,8 +1214,13 @@ func (s *fakeScaleSet) JITConfig(_ context.Context, runnerName string) (myrunner
 	}
 	id := int64(len(s.runnerIDs) + 100)
 	s.runnerIDs[runnerName] = id
+	err := s.jitErr
+	s.jitErr = nil
 	s.mu.Unlock()
 	s.events <- "jit " + s.name + " " + runnerName
+	if err != nil {
+		return myrunner.JITConfig{}, err
+	}
 	return myrunner.JITConfig{RunnerID: id, Encoded: "encoded-jit-for-" + runnerName}, nil
 }
 
@@ -1261,6 +1292,12 @@ func (s *fakeScaleSet) failCancel(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancelErr = err
+}
+
+func (s *fakeScaleSet) failNextJIT(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jitErr = err
 }
 
 func (s *fakeScaleSet) failRemove(err error) {

@@ -20,6 +20,8 @@ const (
 	listenRetryDelay         = 15 * time.Second
 	destroyRetryFirst        = 5 * time.Second
 	destroyRetryMax          = 2 * time.Minute
+	startRetryFirst          = 5 * time.Second
+	startRetryMax            = 2 * time.Minute
 	deregisterTimeout        = 15 * time.Second
 	forceCancelAfter         = time.Minute
 	leftoverJobLookupTimeout = time.Minute
@@ -160,9 +162,12 @@ type pool struct {
 	inSession bool
 	dead      map[string]bool
 	deadJobs  map[string]chan struct{}
+
+	failedStarts int
 }
 
 type ephemeralRunner struct {
+	failedStart  bool
 	name         string
 	runnerID     int64
 	job          *Job
@@ -372,6 +377,7 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	jit, err := p.github.JITConfig(ctx, r.name)
 	if err != nil {
 		log.Error("just-in-time runner config failed", "err", err)
+		p.waitAfterFailedStart(log)
 		p.forget(r)
 		return
 	}
@@ -388,9 +394,13 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	})
 	if err != nil {
 		log.Error("VM failed to start", "err", err)
+		r.failedStart = true
 		p.retire(r, vmruntime.VM{Name: r.name}, begin, log)
 		return
 	}
+	p.mu.Lock()
+	p.failedStarts = 0
+	p.mu.Unlock()
 	log.Info("VM started", "startup", clock.Now().Sub(begin).String(), "cpus", p.d.cfg.VM.CPUs, "memory_mib", p.d.cfg.VM.MemoryMiB, "docker", p.cfg.Docker)
 
 	runCtx, stopRunner := context.WithCancel(ctx)
@@ -427,7 +437,25 @@ func (p *pool) retire(r *ephemeralRunner, vm vmruntime.VM, begin time.Time, log 
 	if p.ctx.Err() == nil {
 		p.d.prune(p.ctx)
 	}
+	if r.failedStart {
+		p.waitAfterFailedStart(log)
+	}
 	p.forget(r)
+}
+
+func (p *pool) waitAfterFailedStart(log *slog.Logger) {
+	p.mu.Lock()
+	wait := startRetryFirst
+	for range p.failedStarts {
+		wait = min(2*wait, startRetryMax)
+	}
+	p.failedStarts++
+	p.mu.Unlock()
+	log.Warn("waiting before starting another runner", "retry_in", wait.String())
+	select {
+	case <-p.ctx.Done():
+	case <-p.d.deps.Clock.After(wait):
+	}
 }
 
 func (p *pool) stopAfterJobEnds(ctx context.Context, stop context.CancelFunc, r *ephemeralRunner, log *slog.Logger) {
