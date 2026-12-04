@@ -95,6 +95,8 @@ egress:
     - github-releases.githubusercontent.com
     - github-registry-files.githubusercontent.com
     - release-assets.githubusercontent.com
+    # Raw files from public repos, read by sifatul-api's tests.
+    - raw.githubusercontent.com
     # Job logs, summaries, artifacts and caches. This reaches every Azure
     # storage account, not only GitHub's; see docs/adr/0003.
     - "*.blob.core.windows.net"

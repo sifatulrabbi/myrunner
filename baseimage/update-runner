@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+die() {
+	echo "update-runner: $*" >&2
+	exit 1
+}
+
+[ $# -eq 1 ] || die "usage: update-runner <Containerfile> < <actions/runner release JSON>"
+containerfile=$1
+release=$(cat)
+
+pinned() {
+	values=$(sed -n "s/^ARG $1=//p" "$containerfile")
+	[ -n "$values" ] && [ "$(printf '%s\n' "$values" | wc -l)" -eq 1 ] ||
+		die "$containerfile must pin exactly one ARG $1"
+	printf '%s\n' "$values"
+}
+
+semver() {
+	printf '%s\n' "$1" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
+}
+
+newer() {
+	printf '%s\n%s\n' "$1" "$2" | awk -F. '
+		NR == 1 { split($0, a, ".") }
+		NR == 2 { for (i = 1; i <= 3; i++) if (a[i] != $i) exit !(a[i] + 0 > $i + 0); exit 1 }'
+}
+
+current=$(pinned RUNNER_VERSION)
+pinned RUNNER_SHA256 >/dev/null
+semver "$current" || die "the pinned RUNNER_VERSION $current is not a version"
+
+tag=$(printf '%s' "$release" | jq -r '.tag_name // ""')
+version=${tag#v}
+semver "$version" || die "the latest release tag $tag is not a vX.Y.Z version"
+[ "$version" = "$current" ] && exit 0
+newer "$version" "$current" || die "the latest release $version is older than the pinned $current"
+
+asset=actions-runner-linux-arm64-$version.tar.gz
+published=$(printf '%s' "$release" | jq -r '.body // ""' |
+	sed -n 's/.*<!-- BEGIN SHA linux-arm64 -->\([^<]*\)<!-- END SHA linux-arm64 -->.*/\1/p')
+printf '%s\n' "$published" | grep -Eqx '[0-9a-f]{64}' ||
+	die "release $version publishes no linux-arm64 SHA-256 in its notes"
+digest=$(printf '%s' "$release" | jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // ""')
+[ -n "$digest" ] || die "release $version has no $asset asset with a digest"
+[ "$digest" = "sha256:$published" ] ||
+	die "release $version's notes publish $published for $asset, but GitHub's asset digest is $digest"
+
+tmp=$(mktemp "$containerfile.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+sed -e "s/^ARG RUNNER_VERSION=.*/ARG RUNNER_VERSION=$version/" \
+	-e "s/^ARG RUNNER_SHA256=.*/ARG RUNNER_SHA256=$published/" \
+	"$containerfile" >"$tmp"
+cat "$tmp" >"$containerfile"
+echo "$version"

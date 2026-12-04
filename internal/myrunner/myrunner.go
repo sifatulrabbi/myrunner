@@ -29,6 +29,9 @@ const (
 	outputTailBytes          = 4 << 10
 )
 
+// https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/Constants.cs#L162
+const runnerVersionDeprecatedExitCode = 7
+
 var (
 	ErrRunnerBusy          = errors.New("runner is running a job")
 	ErrActionsWriteMissing = errors.New("the Runner App lacks the actions: write permission")
@@ -398,6 +401,8 @@ func (p *pool) run(ctx context.Context, r *ephemeralRunner) {
 	switch {
 	case err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled):
 		log.Error("runner failed", "err", err)
+	case err == nil && res.ExitCode == runnerVersionDeprecatedExitCode:
+		log.Error("GitHub rejected the runner version in the base image; install a release with a newer runner", "exit_code", res.ExitCode, "output_tail", tail(res.Output))
 	case err == nil && res.ExitCode != 0:
 		log.Warn("runner exited with an error", "exit_code", res.ExitCode, "output_tail", tail(res.Output))
 	case err == nil:

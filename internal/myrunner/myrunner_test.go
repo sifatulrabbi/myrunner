@@ -285,6 +285,20 @@ func TestRunnerThatExitsNonZeroLogsTheTailOfItsOutput(t *testing.T) {
 	}
 }
 
+func TestRunnerRejectedForADeprecatedVersionLogsThatTheBaseImageNeedsUpgrading(t *testing.T) {
+	h := startListening(t, canaryConfig())
+	runner := h.runnerAssigned()
+
+	h.runtime.exit(runner, 7, "An error occurred: Runner version v2.300.0 is deprecated and cannot receive messages.\n")
+
+	h.expect("destroy " + runner)
+	h.logs.wait(t, "GitHub rejected the runner version in the base image; install a release with a newer runner")
+	entry := h.logs.find(t, "GitHub rejected the runner version in the base image; install a release with a newer runner")
+	if entry["level"] != "ERROR" || !strings.Contains(entry["output_tail"].(string), "deprecated") {
+		t.Errorf("logged %v, want an error carrying the runner's own message", entry)
+	}
+}
+
 func TestJobStartedLogsHowLongTheJobWasQueuedUsingTheQueueTimeFromItsAssignment(t *testing.T) {
 	h := startListening(t, canaryConfig())
 	runner := h.runnerAssigned()
