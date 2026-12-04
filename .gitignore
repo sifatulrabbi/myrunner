@@ -1,3 +1,5 @@
 *.local.md
 .planning/
 .DS_Store
+.claude/worktrees
+.worktrees
