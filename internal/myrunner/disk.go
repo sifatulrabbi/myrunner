@@ -81,6 +81,7 @@ func (d *Daemon) prune(ctx context.Context) {
 
 func (p *pool) removeStaleRunners() {
 	for _, name := range p.stale {
+		p.cancelJobOfStaleRunner(name)
 		ctx, cancel := context.WithTimeout(p.ctx, deregisterTimeout)
 		removed, err := p.github.RemoveRunnerByName(ctx, name)
 		cancel()
@@ -93,6 +94,24 @@ func (p *pool) removeStaleRunners() {
 		}
 	}
 	p.stale = nil
+}
+
+func (p *pool) cancelJobOfStaleRunner(name string) {
+	ctx, cancel := context.WithTimeout(p.ctx, leftoverJobLookupTimeout)
+	job, found, err := p.github.JobOnRunner(ctx, name)
+	cancel()
+	if err != nil {
+		p.log.Warn("looking up the job of a leftover runner failed", "runner", name, "err", err)
+		return
+	}
+	if !found {
+		return
+	}
+	job.RunnerName = name
+	p.log.Warn("job ran on a VM myrunner destroyed, cancelling its workflow run", append(jobAttrs(job), "runner", name)...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cancelRunOf(job)
 }
 
 func (p *pool) waitForDiskSpace(ctx context.Context, log *slog.Logger) bool {

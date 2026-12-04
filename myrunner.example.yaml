@@ -124,7 +124,8 @@ egress:
 # Below min_free, a Job waits for a VM (it stays queued on GitHub and starts
 # once space is back), and a running Job's VM is destroyed, which fails the
 # Job. At startup myrunner destroys leftover VMs named after one of the Scale
-# sets above and removes their runner registrations; it leaves other VMs
+# sets above, removes their runner registrations, and cancels the workflow
+# run of a Job still running on one of them; it leaves other VMs
 # alone, so a second myrunner on the same host keeps its Jobs. It prunes
 # stopped VMs and dangling images at startup and after every Job.
 disk:

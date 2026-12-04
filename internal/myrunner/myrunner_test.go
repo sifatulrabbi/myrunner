@@ -402,7 +402,7 @@ func TestCancelledJobsVMIsDestroyedEvenIfTheRunnerHangs(t *testing.T) {
 
 func TestVMThatFailsToStartIsDestroyedAndItsRunnerUnregistered(t *testing.T) {
 	h := startListening(t, canaryConfig())
-	h.runtime.failCreate(errors.New("boot failed"))
+	h.runtime.failNextCreate(errors.New("boot failed"))
 
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
 	got := h.expect("jit ", "create ")
@@ -981,6 +981,107 @@ func TestLeftoverWithoutARunnerRegistrationIsNotReportedAsRemoved(t *testing.T) 
 	}
 }
 
+func leftoverStillRunning(job myrunner.Job) func(*harness) {
+	return func(h *harness) {
+		h.runtime.leaveOver(job.RunnerName)
+		h.scaleSet("myrunner-canary").running(job)
+	}
+}
+
+func jobFoundOnGitHub(runner string) myrunner.Job {
+	return myrunner.Job{ID: "144845958794", Repository: "sifatulrabbi/myrunner-canary", WorkflowRunID: 42, RunnerName: runner}
+}
+
+func (h *harness) expectInAnyOrder(want ...string) {
+	h.t.Helper()
+	got := h.expect(slices.Repeat([]string{""}, len(want))...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		h.t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+func TestLeftoverVMWhoseJobIsStillRunningOnGitHubGetsItsRunCancelledAndNoRunnerStartsForIt(t *testing.T) {
+	leftover := "myrunner-canary-0a1b2c3d"
+	h := start(t, canaryConfig(), leftoverStillRunning(jobFoundOnGitHub(leftover)))
+	h.expect("destroy " + leftover)
+	h.expectInAnyOrder("cancel-run sifatulrabbi/myrunner-canary 42", "remove-runner-named "+leftover, "listen myrunner-canary")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
+
+	h.expectQuiet()
+	entry := h.logs.find(t, "job ran on a VM myrunner destroyed, cancelling its workflow run")
+	if entry["workflow_run_id"] != float64(42) || entry["runner"] != leftover {
+		t.Errorf("logged %v, want the workflow run and the leftover runner", entry)
+	}
+}
+
+func TestLeftoverJobStillInProgressAfterItsCancelIsForceCancelled(t *testing.T) {
+	leftover := "myrunner-canary-0a1b2c3d"
+	h := start(t, canaryConfig(), leftoverStillRunning(jobFoundOnGitHub(leftover)))
+	h.expect("destroy " + leftover)
+	h.expectInAnyOrder("cancel-run sifatulrabbi/myrunner-canary 42", "remove-runner-named "+leftover, "listen myrunner-canary")
+
+	h.advancePastNextWait()
+
+	h.expect("force-cancel-run sifatulrabbi/myrunner-canary 42")
+}
+
+func TestNextJobGetsARunnerOnceTheLeftoverJobCompletes(t *testing.T) {
+	leftover := "myrunner-canary-0a1b2c3d"
+	h := start(t, canaryConfig(), leftoverStillRunning(jobFoundOnGitHub(leftover)))
+	h.expect("destroy " + leftover)
+	h.expectInAnyOrder("cancel-run sifatulrabbi/myrunner-canary 42", "remove-runner-named "+leftover, "listen myrunner-canary")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Completed: []myrunner.Job{canaryJob(leftover)}})
+
+	h.expectRunnerFor("myrunner-canary")
+}
+
+func TestLeftoverJobFoundAtStartupAndReportedStartedLaterIsCancelledOnce(t *testing.T) {
+	leftover := "myrunner-canary-0a1b2c3d"
+	h := start(t, canaryConfig(), leftoverStillRunning(jobFoundOnGitHub(leftover)))
+	h.expect("destroy " + leftover)
+	h.expectInAnyOrder("cancel-run sifatulrabbi/myrunner-canary 42", "remove-runner-named "+leftover, "listen myrunner-canary")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(leftover)}})
+
+	h.expectQuiet()
+}
+
+func TestLeftoverJobStillHoldsBackRunnersWhenTheFirstMessageSessionTakesRetriesToOpen(t *testing.T) {
+	leftover := "myrunner-canary-0a1b2c3d"
+	h := start(t, canaryConfig(), leftoverStillRunning(jobFoundOnGitHub(leftover)))
+	h.expect("destroy " + leftover)
+	h.expectInAnyOrder("cancel-run sifatulrabbi/myrunner-canary 42", "remove-runner-named "+leftover, "listen myrunner-canary")
+	h.advancePastNextWait()
+	h.expect("force-cancel-run sifatulrabbi/myrunner-canary 42")
+	h.scaleSet("myrunner-canary").failListen(errors.New("conflict: the killed myrunner's session is still open"))
+	h.advancePastNextWait()
+	h.expect("listen myrunner-canary")
+
+	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1), Started: []myrunner.Job{canaryJob(leftover)}})
+
+	h.expectQuiet()
+	if h.logs.lookup("job started on a runner this myrunner is not tracking") != nil {
+		t.Error("forgot the leftover runner after a session that never opened")
+	}
+}
+
+func TestLeftoverWhoseJobCannotBeLookedUpIsStillCleanedUp(t *testing.T) {
+	leftover := "myrunner-canary-0a1b2c3d"
+	h := start(t, canaryConfig(), func(h *harness) {
+		h.runtime.leaveOver(leftover)
+		h.scaleSet("myrunner-canary").failJobLookup(errors.New("GitHub is unreachable"))
+	})
+
+	h.expect("destroy "+leftover, "remove-runner-named "+leftover, "listen myrunner-canary")
+	if entry := h.logs.find(t, "looking up the job of a leftover runner failed"); entry["runner"] != leftover {
+		t.Errorf("logged %v, want the leftover runner", entry)
+	}
+}
+
 func TestJobOnARunnerMyrunnerIsNotTrackingSaysSo(t *testing.T) {
 	h := startListening(t, canaryConfig())
 
@@ -1042,6 +1143,8 @@ type fakeScaleSet struct {
 	removeDeadline time.Duration
 	cancelErr      error
 	unregistered   map[string]bool
+	runningJobs    map[string]myrunner.Job
+	jobLookupErr   error
 }
 
 func (s *fakeScaleSet) Listen(ctx context.Context, maxRunners int, handle func(context.Context, myrunner.Message) error) error {
@@ -1109,6 +1212,28 @@ func (s *fakeScaleSet) RemoveRunnerByName(_ context.Context, name string) (bool,
 	s.mu.Unlock()
 	s.events <- "remove-runner-named " + name
 	return removed, nil
+}
+
+func (s *fakeScaleSet) JobOnRunner(_ context.Context, runnerName string) (myrunner.Job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job, ok := s.runningJobs[runnerName]
+	return job, ok, s.jobLookupErr
+}
+
+func (s *fakeScaleSet) running(job myrunner.Job) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runningJobs == nil {
+		s.runningJobs = map[string]myrunner.Job{}
+	}
+	s.runningJobs[job.RunnerName] = job
+}
+
+func (s *fakeScaleSet) failJobLookup(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobLookupErr = err
 }
 
 func (s *fakeScaleSet) neverRegistered(name string) {
@@ -1191,6 +1316,7 @@ func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.
 	r.specs[spec.Name] = spec
 	r.runs[spec.Name] = make(chan vmruntime.Result, 1)
 	err := r.createErr
+	r.createErr = nil
 	r.mu.Unlock()
 	r.events <- "create " + spec.Name
 	if err != nil {
@@ -1330,7 +1456,7 @@ func (r *fakeRuntime) setFree(bytes int64, err error) {
 	r.free, r.freeErr = bytes, err
 }
 
-func (r *fakeRuntime) failCreate(err error) {
+func (r *fakeRuntime) failNextCreate(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createErr = err
