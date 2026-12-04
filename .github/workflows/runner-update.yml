@@ -1,0 +1,53 @@
+name: runner-update
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin the latest actions/runner release
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(gh api repos/actions/runner/releases/latest | baseimage/update-runner baseimage/Containerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -z "$version" ]; then echo "The base image already pins the latest runner"; fi
+      - name: Open a pull request
+        if: steps.pin.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pin.outputs.version }}
+        run: |
+          branch="sifatul/runner-v$VERSION"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists; its pull request is open or was closed on purpose"
+            exit 0
+          fi
+          title="build(baseimage): update the actions runner to v$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "$title"
+          git push origin "$branch"
+          gh workflow run release.yml --ref "$branch"
+          cat > body.md <<EOF
+          Pins [actions/runner v$VERSION](https://github.com/actions/runner/releases/tag/v$VERSION) in the base image. The linux-arm64 SHA-256 is the one the release notes publish, cross-checked against GitHub's asset digest; the image build checks the tarball against it.
+
+          Pull requests opened with \`GITHUB_TOKEN\` don't trigger \`pull_request\` workflows, so this workflow dispatched the release dry run on the branch instead: [release runs on $branch]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yml?query=branch%3A$branch).
+
+          After merging, push a \`v*\` tag and run its install command on the Runner host. GitHub stops assigning Jobs to a runner whose updates are disabled about 30 days after a newer runner is released.
+          EOF
+          gh pr create --base main --head "$branch" --title "$title" --body-file body.md
