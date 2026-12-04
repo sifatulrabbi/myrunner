@@ -22,9 +22,13 @@ func (p *pool) cancelRunIfKilled(r *ephemeralRunner) {
 	}
 }
 
-func (p *pool) startSession() {
+func (p *pool) noteSessionOpened() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.inSession {
+		return
+	}
+	p.inSession = true
 	if p.sessions > 0 {
 		clear(p.dead)
 		clear(p.deadJobs)
@@ -32,12 +36,18 @@ func (p *pool) startSession() {
 	p.sessions++
 }
 
+func (p *pool) noteSessionClosed() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inSession = false
+}
+
 func (p *pool) cancelRunOf(job Job) {
-	if _, ok := p.deadJobs[job.ID]; ok {
+	if _, ok := p.deadJobs[job.RunnerName]; ok {
 		return
 	}
 	done := make(chan struct{})
-	p.deadJobs[job.ID] = done
+	p.deadJobs[job.RunnerName] = done
 	p.desired = min(max(p.assigned-len(p.deadJobs), 0), maxRunnersPerScaleSet)
 	p.wg.Go(func() { p.cancelRun(job, done) })
 }

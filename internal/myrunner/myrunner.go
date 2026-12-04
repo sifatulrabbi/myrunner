@@ -15,17 +15,18 @@ import (
 )
 
 const (
-	maxRunnersPerScaleSet = 1
-	runnerExitGrace       = 2 * time.Minute
-	listenRetryDelay      = 15 * time.Second
-	destroyRetryFirst     = 5 * time.Second
-	destroyRetryMax       = 2 * time.Minute
-	deregisterTimeout     = 15 * time.Second
-	forceCancelAfter      = time.Minute
-	runJobInVM            = "/usr/local/sbin/myrunner-run-job"
-	runnerSuffixBytes     = 4
-	outputTailLines       = 40
-	outputTailBytes       = 4 << 10
+	maxRunnersPerScaleSet    = 1
+	runnerExitGrace          = 2 * time.Minute
+	listenRetryDelay         = 15 * time.Second
+	destroyRetryFirst        = 5 * time.Second
+	destroyRetryMax          = 2 * time.Minute
+	deregisterTimeout        = 15 * time.Second
+	forceCancelAfter         = time.Minute
+	leftoverJobLookupTimeout = time.Minute
+	runJobInVM               = "/usr/local/sbin/myrunner-run-job"
+	runnerSuffixBytes        = 4
+	outputTailLines          = 40
+	outputTailBytes          = 4 << 10
 )
 
 var (
@@ -43,6 +44,7 @@ type ScaleSet interface {
 	RemoveRunner(ctx context.Context, runnerID int64) error
 	RemoveRunnerByName(ctx context.Context, runnerName string) (removed bool, err error)
 	CancelWorkflowRun(ctx context.Context, repository string, runID int64, force bool) error
+	JobOnRunner(ctx context.Context, runnerName string) (job Job, found bool, err error)
 }
 
 type Clock interface {
@@ -144,16 +146,17 @@ type pool struct {
 	log    *slog.Logger
 	slot   *jobSlot
 
-	mu       *sync.Mutex
-	assigned int
-	desired  int
-	runners  map[string]*ephemeralRunner
-	queuedAt map[string]time.Time
-	wg       *sync.WaitGroup
-	stale    []string
-	sessions int
-	dead     map[string]bool
-	deadJobs map[string]chan struct{}
+	mu        *sync.Mutex
+	assigned  int
+	desired   int
+	runners   map[string]*ephemeralRunner
+	queuedAt  map[string]time.Time
+	wg        *sync.WaitGroup
+	stale     []string
+	sessions  int
+	inSession bool
+	dead      map[string]bool
+	deadJobs  map[string]chan struct{}
 }
 
 type ephemeralRunner struct {
@@ -193,11 +196,12 @@ func (p *pool) listenOnce() error {
 		p.log.Info("scale set ready", "url", p.cfg.URL)
 		p.removeStaleRunners()
 	}
-	p.startSession()
+	defer p.noteSessionClosed()
 	return p.github.Listen(p.ctx, maxRunnersPerScaleSet, p.handle)
 }
 
 func (p *pool) handle(_ context.Context, msg Message) error {
+	p.noteSessionOpened()
 	for _, job := range msg.Assigned {
 		p.jobAccepted(job)
 	}
@@ -336,9 +340,9 @@ func (p *pool) jobCompleted(job Job) {
 	defer p.mu.Unlock()
 	delete(p.queuedAt, job.ID)
 	delete(p.dead, job.RunnerName)
-	if done, ok := p.deadJobs[job.ID]; ok {
+	if done, ok := p.deadJobs[job.RunnerName]; ok {
 		close(done)
-		delete(p.deadJobs, job.ID)
+		delete(p.deadJobs, job.RunnerName)
 	}
 	if r := p.runners[job.RunnerName]; r != nil {
 		if r.job == nil {

@@ -73,7 +73,11 @@ func (g *GitHub) ScaleSet(ctx context.Context, cfg myrunner.ScaleSetConfig) (myr
 	if err != nil {
 		return nil, fmt.Errorf("scale set %s: %w", cfg.Name, err)
 	}
-	runs := workflowRuns{apiURL: apiURL, app: g.app, installationID: cfg.InstallationID, http: &http.Client{Timeout: time.Minute}, now: g.now}
+	scope, err := repoScopeOf(cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("scale set %s: %w", cfg.Name, err)
+	}
+	runs := workflowRuns{scope: scope, apiURL: apiURL, app: g.app, installationID: cfg.InstallationID, http: &http.Client{Timeout: time.Minute}, now: g.now}
 	return &scaleSet{client: client, id: existing.ID, owner: g.owner, runs: runs, logger: g.logger.With("scale_set", cfg.Name)}, nil
 }
 
@@ -170,6 +174,10 @@ func (s *scaleSet) RemoveRunnerByName(ctx context.Context, runnerName string) (b
 
 func (s *scaleSet) CancelWorkflowRun(ctx context.Context, repository string, runID int64, force bool) error {
 	return s.runs.cancel(ctx, repository, runID, force)
+}
+
+func (s *scaleSet) JobOnRunner(ctx context.Context, runnerName string) (myrunner.Job, bool, error) {
+	return s.runs.jobOnRunner(ctx, runnerName)
 }
 
 func removeRunnerError(err error) error {
