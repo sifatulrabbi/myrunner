@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+state=$FAKE_STATE
+images=$state/images
+echo "container $*" >>"$state/calls"
+touch "$images"
+
+digest_of() { awk -v ref="$1" '$1 == ref { print $2 }' "$images"; }
+forget() { awk -v ref="$1" '$1 != ref' "$images" >"$images.new" && mv "$images.new" "$images"; }
+
+case "$1 $2" in
+"system start") ;;
+"image pull")
+	ref=$5
+	forget "$ref"
+	echo "$ref ${ref#*@}" >>"$images"
+	;;
+"image tag")
+	digest=$(digest_of "$3")
+	[ -n "$digest" ] || { echo "Error: notFound: $3" >&2; exit 1; }
+	forget "$4"
+	echo "$4 $digest" >>"$images"
+	echo "$4"
+	;;
+"image delete")
+	[ ! -e "$state/delete-fails" ] || { echo "Error: XPC connection error" >&2; exit 1; }
+	shift 2
+	for ref in "$@"; do
+		[ -n "$(digest_of "$ref")" ] || { echo "Error: notFound: $ref" >&2; exit 1; }
+		forget "$ref"
+		echo "$ref"
+	done
+	;;
+"image list")
+	[ "$3" = -q ] || { echo "fake container: image list needs -q" >&2; exit 2; }
+	awk '{ print $1 }' "$images"
+	;;
+"image prune") echo "Reclaimed Zero KB in disk space" ;;
+*)
+	echo "fake container: unknown command $*" >&2
+	exit 2
+	;;
+esac

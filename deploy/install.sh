@@ -66,7 +66,6 @@ if launchctl print "$domain/$label" >/dev/null 2>&1; then
 fi
 
 "$container" image tag "$image" "$local_image" >/dev/null
-"$container" image delete "$image" >/dev/null
 
 mkdir -p "$bin_dir" "$log_dir" "$(dirname "$plist")"
 for bin in $binaries; do
@@ -85,3 +84,21 @@ plutil -lint "$plist" >/dev/null || die "generated $plist is not a valid plist"
 launchctl bootstrap "$domain" "$plist"
 echo "myrunner $tag is running as $domain/$label, logging to $log_dir/myrunner.log"
 echo "Base image: $image, tagged $local_image"
+
+remove_previous_base_images() {
+	refs=$("$container" image list -q) || return
+	set --
+	for ref in $refs; do
+		case $ref in
+		"$remote_repo":* | "$remote_repo"@*) set -- "$@" "$ref" ;;
+		esac
+	done
+	if [ $# -gt 0 ]; then
+		"$container" image delete "$@" >/dev/null || return
+	fi
+	"$container" image prune >/dev/null
+}
+
+remote_repo=${image%@*}
+remove_previous_base_images ||
+	echo "install.sh: warning: removing the previous base images failed; delete any $remote_repo image 'container image list' shows, then run 'container image prune'" >&2
