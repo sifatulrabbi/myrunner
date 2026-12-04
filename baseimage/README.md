@@ -11,6 +11,8 @@ container builder delete --force
 
 The builder VM uses 2 CPUs and 2 GB while it runs, so delete it after building.
 
+Releases build the same Containerfile with `docker buildx` on a GitHub-hosted linux/arm64 runner and push it to `ghcr.io/sifatulrabbi/myrunner-base:<tag>`; the install script pulls it by digest (see the root README).
+
 ## What is in it
 
 - Debian trixie, pinned by digest, with apt pinned to a `snapshot.debian.org` date (`DEBIAN_SNAPSHOT`). To update, bump both together.
@@ -29,7 +31,7 @@ The builder VM uses 2 CPUs and 2 GB while it runs, so delete it after building.
 ## The Trusted trigger gate
 
 - The gate (`cmd/trigger-gate`, see the root README for what it allows) is compiled in a `golang` build stage, pinned by digest, with `GOPROXY=off`, and copied to `/usr/local/libexec/myrunner/trigger-gate`. It uses only the Go standard library.
-- `run-job` always sets `ACTIONS_RUNNER_HOOK_JOB_STARTED`: to `/usr/local/libexec/myrunner/job-started.sh`, or to `job-started-private-repos-only.sh` beside it when given `--private-repos-only`. The runner only accepts hook paths ending in `.sh`, `.ps1` or `.js`, so each is a shell wrapper that execs the gate. A missing hook would only fail the hook's own step, so `run-job` refuses to start the runner without one.
-- The runner runs the hook as a step that fails only itself; later steps with `if: always()` and actions' `pre:` scripts would still run ([JobExtension.cs](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/JobExtension.cs#L303-L312)). So on a refusal, or any error of its own, the gate writes the reason to `/run/myrunner/trigger-refused` and SIGKILLs its `Runner.Worker` ancestor while the hook step is still running.
+- `run-job` always sets `ACTIONS_RUNNER_HOOK_JOB_STARTED`: to `/usr/local/libexec/myrunner/job-started.sh`, or to `job-started-private-repos-only.sh` beside it when given `--private-repos-only`. The runner only accepts hook paths ending in `.sh`, `.ps1` or `.js`, so each is a shell wrapper that execs the gate with `-stop-runner-on-refusal`. A missing hook would only fail the hook's own step, so `run-job` refuses to start the runner without one.
+- The runner runs the hook as a step that fails only itself; later steps with `if: always()` and actions' `pre:` scripts would still run ([JobExtension.cs](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/JobExtension.cs#L303-L312)). So on a refusal, or any error of its own, a gate given `-stop-runner-on-refusal` writes the reason to `/run/myrunner/trigger-refused` and SIGKILLs its `Runner.Worker` ancestor while the hook step is still running. Without that flag a refusal only prints the error and exits 1, so running the gate anywhere else, such as in this repo's own tests inside a GitHub Actions job, never signals a runner.
 - The runner reads the hook path from its own environment, set before any Job exists, and the VM is single-use, so a Job cannot replace the hook before it runs.
 - The build fails if the gate or a wrapper is missing: the last layer runs both wrappers against a dispatch on `main` and checks that `pull_request_target` is refused.

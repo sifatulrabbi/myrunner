@@ -12,6 +12,54 @@ Start with [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr).
 
 The canary is [sifatulrabbi/myrunner-canary](https://github.com/sifatulrabbi/myrunner-canary): `gh workflow run canary.yml -R sifatulrabbi/myrunner-canary` runs one Job on the `myrunner-canary` Scale set. `gh workflow run docker.yml -R sifatulrabbi/myrunner-canary` runs one Job on `myrunner-canary-docker` (`docker: true`) and one on `myrunner-canary-nodock` (Docker off); both are repo **Scale sets** on the canary repo, so a config needs entries for them to serve that workflow.
 
+The steps above are for developing on the MacBook Pro. The Air runs only tagged releases, installed as below.
+
+### Releases
+
+Pushing a tag `v*` runs [.github/workflows/release.yml](.github/workflows/release.yml): `go vet` and `go test` on macOS, a darwin/arm64 build of `myrunner` (`myrunner -version` prints the tag), and the base image built from `baseimage/Containerfile` on a linux/arm64 runner and pushed to `ghcr.io/sifatulrabbi/myrunner-base:<tag>`. The GitHub Release carries the `myrunner` binary, `myrunner.plist` (the LaunchAgent template from [deploy/](deploy)), `base-image.txt` (the image pinned by digest, also in the release notes) and `SHA256SUMS` over all of them. A tag with a `-` (`v1.0.0-rc.1`) is published as a pre-release. Every pull request runs the same workflow as a dry run: tests, binaries and image are built, nothing is pushed or released.
+
+### Install a release on a Runner host
+
+myrunner runs as a LaunchAgent (`~/Library/LaunchAgents/io.github.sifatulrabbi.myrunner.plist`), not a system daemon, because Apple `container` runs in the user's login session. It starts at login, restarts after a crash or kill (at most once every 30 seconds), logs to `~/Library/Logs/myrunner/myrunner.log`, and runs `container system start` before myrunner on every start, so the VM runtime is up after a reboot too. It does not run before someone logs in: with FileVault on, a reboot waits for a login.
+
+Steps marked **[admin]** need an administrator password; steps marked **[secret]** handle the GitHub App's private key. Everything else runs as the logged-in user.
+
+1. **[admin]** Install Apple `container` 1.7.1, either with Homebrew (`brew install container`, no admin rights if Homebrew is already installed) or with the signed `.pkg` from [apple/container releases](https://github.com/apple/container/releases/tag/1.7.1).
+2. Run `container system start` once in a terminal and accept the default kernel install. Later starts, including the one at each login, don't prompt.
+3. **[secret]** Make sure the runner GitHub App has the permissions listed above, including **Actions: read and write**, and that each of its installations has accepted them. Store the runner GitHub App's private key in the login Keychain, as one base64 line, without the key appearing in any process's arguments (see the Deploy agent's setup below for why `security -i` on stdin), then delete the `.pem`:
+
+   ```sh
+   printf 'add-generic-password -U -s myrunner-github-app -a %s -w %s\n' APP_ID "$(base64 -i app.private-key.pem)" | security -i
+   ```
+
+4. Write the config to `~/.config/myrunner/myrunner.yaml`, starting from [myrunner.example.yaml](myrunner.example.yaml). A release install needs `vm.image: myrunner-base:release` (the install script tags the release's base image with this name); the script refuses to install otherwise.
+5. Install, or upgrade to a newer tag, with the same command:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/sifatulrabbi/myrunner/TAG/deploy/install.sh | sh -s -- TAG
+   ```
+
+   [deploy/install.sh](deploy/install.sh) downloads the release, checks every asset against `SHA256SUMS`, pulls the base image by digest and tags it `myrunner-base:release`, stops the running myrunner if there is one (its VMs are destroyed; a Job in progress fails, so upgrade while idle), installs `myrunner` into `~/.local/bin`, writes the LaunchAgent and loads it. It needs no admin rights and never reads the Keychain. Only one base image is kept: the previous release's image loses its tag and myrunner prunes it. `MYRUNNER_CONFIG`, `MYRUNNER_BIN_DIR` and `MYRUNNER_LABEL` override the config path, install directory and LaunchAgent label.
+
+#### Verify
+
+- `launchctl print gui/$(id -u)/io.github.sifatulrabbi.myrunner | grep -E '^\s*(state|pid|runs|last exit code) ='` shows `state = running` and a pid.
+- `tail -f ~/Library/Logs/myrunner/myrunner.log` shows `myrunner started` with the release's `version`.
+- `gh workflow run canary.yml -R sifatulrabbi/myrunner-canary`, then `gh run watch -R sifatulrabbi/myrunner-canary` passes, and the log shows the Job accepted and its VM destroyed.
+- Restart after a crash: `launchctl kill SIGKILL gui/$(id -u)/io.github.sifatulrabbi.myrunner`. `launchctl print` then shows a new pid and `runs` one higher, the log shows `myrunner started` again, and another canary run passes.
+- Restart after a reboot: reboot, log in, and check `launchctl print` and a canary run as above, without running anything by hand.
+
+#### Uninstall
+
+```sh
+launchctl bootout gui/$(id -u)/io.github.sifatulrabbi.myrunner
+rm ~/Library/LaunchAgents/io.github.sifatulrabbi.myrunner.plist ~/.local/bin/myrunner
+container image delete myrunner-base:release
+rm -rf ~/Library/Logs/myrunner
+```
+
+The config, the `state_dir` and the Keychain item stay; remove them with `rm`, `rm -rf` and `security delete-generic-password -s myrunner-github-app -a APP_ID` if the host is leaving for good.
+
 ### Docker
 
 A **Scale set** with `docker: true` gets a Docker daemon in each VM; one without it has the `docker` CLI but no daemon, so `docker info` fails. Workflows on a Docker-enabled **Scale set** use plain `docker run`, `docker build` (BuildKit, through `docker-buildx`), `services:` and `container:` with no proxy setup of their own; the canary's `docker.yml` exercises each of them:

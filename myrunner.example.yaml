@@ -62,7 +62,8 @@ scale_sets:
 # Every Job gets a fresh VM of this size from this image.
 vm:
   # The base image built from baseimage/ (see baseimage/README.md).
-  # Optional, default myrunner-base:dev.
+  # Optional, default myrunner-base:dev. A release installed with
+  # deploy/install.sh needs myrunner-base:release.
   image: myrunner-base:dev
   # CPUs the VM sees. Optional, default 1.
   cpus: 1
