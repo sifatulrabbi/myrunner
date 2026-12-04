@@ -388,7 +388,7 @@ func TestCancelledJobsVMIsDestroyedEvenIfTheRunnerHangs(t *testing.T) {
 
 func TestVMThatFailsToStartIsDestroyedAndItsRunnerUnregistered(t *testing.T) {
 	h := startListening(t, canaryConfig())
-	h.runtime.failCreate(errors.New("boot failed"))
+	h.runtime.failNextCreate(errors.New("boot failed"))
 
 	h.deliver("myrunner-canary", myrunner.Message{Statistics: assigned(1)})
 	got := h.expect("jit ", "create ")
@@ -1302,6 +1302,7 @@ func (r *fakeRuntime) Create(_ context.Context, spec vmruntime.Spec) (vmruntime.
 	r.specs[spec.Name] = spec
 	r.runs[spec.Name] = make(chan vmruntime.Result, 1)
 	err := r.createErr
+	r.createErr = nil
 	r.mu.Unlock()
 	r.events <- "create " + spec.Name
 	if err != nil {
@@ -1441,7 +1442,7 @@ func (r *fakeRuntime) setFree(bytes int64, err error) {
 	r.free, r.freeErr = bytes, err
 }
 
-func (r *fakeRuntime) failCreate(err error) {
+func (r *fakeRuntime) failNextCreate(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createErr = err
