@@ -27,6 +27,7 @@ if [ "${MYRUNNER_DOCKER:-disabled}" = enabled ]; then
   export http_proxy="$container_proxy" https_proxy="$container_proxy" HTTP_PROXY="$container_proxy" HTTPS_PROXY="$container_proxy"
 fi
 export RUNNER_ALLOW_RUNASROOT=1
+export ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
 export ACTIONS_RUNNER_HOOK_JOB_STARTED="$job_started_hook"
 status=0
 ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" "$root/opt/actions-runner/run.sh" </dev/null || status=$?

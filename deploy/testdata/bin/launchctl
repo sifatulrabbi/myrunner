@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+state=$FAKE_STATE
+echo "launchctl $*" >>"$state/calls"
+case $1 in
+print) [ -e "$state/loaded" ] ;;
+bootout) rm "$state/loaded" ;;
+bootstrap) touch "$state/loaded" ;;
+*)
+	echo "fake launchctl: unknown command $*" >&2
+	exit 2
+	;;
+esac

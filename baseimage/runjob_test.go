@@ -177,3 +177,10 @@ func TestRunJobPassesOnTheRunnersExitCode(t *testing.T) {
 		t.Errorf("exit %d, %q; want the runner's 7", code, out)
 	}
 }
+
+func TestRunJobAsksTheRunnerForADistinctExitCodeWhenGitHubDeprecatesItsVersion(t *testing.T) {
+	vm := newFakeVM(t, "echo \"deprecated_exit_code=$ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE\"\n", gateHook)
+	if code, out := vm.runJob(t); code != 0 || !strings.Contains(out, "deprecated_exit_code=1\n") {
+		t.Errorf("exit %d, %q; want the runner started with ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1", code, out)
+	}
+}
