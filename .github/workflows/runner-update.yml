@@ -4,6 +4,8 @@ on:
   schedule:
     - cron: "23 5 * * *"
   workflow_dispatch:
+  push:
+    branches: [sifatul/10-runner-updates-e2e]
 
 permissions:
   contents: read
