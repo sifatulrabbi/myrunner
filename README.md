@@ -86,7 +86,8 @@ GitHub also blocks `pull_request_target` on public repositories by default, fail
 
 Two more layers:
 
-- In each opted-in public repo and in the `dahuki-labs` org, set Settings, Actions, General, "Approval for running fork pull request workflows from contributors" to "Require approval for all external contributors". A fork pull request then waits for a maintainer before GitHub even queues its Job.
+- The `dahuki-labs` org's runner group does not allow public repositories, so GitHub never routes a public org repo's Job to the **Runner host**, and its **Scale set** sets `private_repos_only: true` in case that setting is ever changed.
+- In each opted-in public repo, set Settings, Actions, General, "Approval for running fork pull request workflows from contributors" to "Require approval for all external contributors". A fork pull request then waits for a maintainer before GitHub even queues its Job.
 - If the gate is ever shown to be bypassable, set `private_repos_only: true` on a **Scale set** in the config. The gate then also refuses every Job whose event says the repository is public. The check lives in the gate, per Job, rather than in a GitHub API call at startup, because an org **Scale set** serves repos that are created or made public after myrunner starts, and the event's `repository.private` is what GitHub says about the repo at the moment the Job was queued.
 
 ## Deploy agent

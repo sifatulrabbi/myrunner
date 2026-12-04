@@ -54,7 +54,10 @@ scale_sets:
   - name: dahuki-labs
     url: https://github.com/dahuki-labs
     installation_id: 188713248
+    # The Default group does not allow public repositories, so only the org's
+    # private repos reach this Runner host; the gate refuses them too.
     runner_group: Default
+    private_repos_only: true
 
 # Every Job gets a fresh VM of this size from this image.
 vm:
